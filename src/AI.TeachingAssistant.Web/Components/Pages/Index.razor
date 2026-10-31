@@ -7,7 +7,7 @@
 
 <section class="hero">
     <div class="hero-text">
-        <h1>سلام، @_teacherName 👋</h1>
+        <h1>@(string.IsNullOrWhiteSpace(_teacherName) ? "سلام" : $"سلام، {_teacherName} عزیز 👋")</h1>
         <p class="hero-question">برای کلاس بعدیت چی آماده کنیم؟</p>
         <p>
             شرایط کلاست را بگو تا یک جلسه آموزشی متناسب با پایه، زمان و سطح دانش‌آموزانت طراحی کنیم.
@@ -152,7 +152,7 @@ else
 
 @code {
     private List<LessonSummaryDto>? _lessons;
-    private string _teacherName = "معلم عزیز";
+    private string? _teacherName;
     private bool _isAuthenticated;
 
     protected override async Task OnInitializedAsync()
@@ -163,10 +163,10 @@ else
         try
         {
             var teacher = await Api.GetTeacherAsync();
-            if (teacher is not null)
+            if (teacher is not null && !string.IsNullOrWhiteSpace(teacher.FullName))
             {
-                var first = teacher.FullName.Split(' ')[0];
-                _teacherName = first.Length > 0 ? first : "معلم عزیز";
+                var first = teacher.FullName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+                _teacherName = string.IsNullOrWhiteSpace(first) ? null : first;
             }
         }
         catch

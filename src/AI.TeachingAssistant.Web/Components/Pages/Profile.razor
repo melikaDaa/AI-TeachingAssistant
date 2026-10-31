@@ -16,39 +16,72 @@
     <div class="edit-note" style="background:var(--success-light);color:var(--success-dark)">✓ پروفایل ذخیره شد.</div>
 }
 
-<section class="card usage-card" aria-labelledby="usage-title">
-    <h2 id="usage-title">مصرف امروز</h2>
+<section class="usage-dashboard usage-dashboard--modern" aria-labelledby="usage-title">
+    <div class="usage-heading">
+        <div>
+            <span class="usage-eyebrow">کنترل مصرف</span>
+            <h2 id="usage-title">سهمیه مصرف</h2>
+            <p>سهمیه روزانه شما برای تولید محتوا</p>
+        </div>
+        @if (!_usageLoading && _usage is not null && _usageError is null)
+        {
+            <span class="usage-live-status"><i></i> به‌روز</span>
+        }
+    </div>
+
     @if (_usageLoading)
     {
-        <p>در حال دریافت آمار مصرف…</p>
+        <div class="usage-skeleton-grid" role="status" aria-live="polite">
+            @for (var i = 0; i < 2; i++)
+            {
+                <div class="quota-card quota-card--skeleton" aria-hidden="true">
+                    <div class="sk sk-head"></div>
+                    <div class="sk-body">
+                        <div class="sk sk-donut"></div>
+                        <div class="sk-lines">
+                            <div class="sk sk-line"></div>
+                            <div class="sk sk-line"></div>
+                            <div class="sk sk-line short"></div>
+                        </div>
+                    </div>
+                    <div class="sk sk-bar"></div>
+                </div>
+            }
+            <span class="visually-hidden">در حال دریافت آمار مصرف…</span>
+        </div>
     }
     else if (_usage is not null)
     {
-        <div class="usage-grid">
-            <div class="usage-donut" style="--usage:@Percent(_usage.Text.Used, _usage.Text.Limit)%" role="img" aria-label="@Percent(_usage.Text.Used, _usage.Text.Limit) درصد مصرف متنی">
-                <span>@Percent(_usage.Text.Used, _usage.Text.Limit)٪</span>
-            </div>
-            <div>
-                <strong>تولید متن و درس</strong>
-                <p>@_usage.Text.Used از @_usage.Text.Limit واحد · باقی‌مانده @_usage.Text.Remaining</p>
-                <div class="usage-bar"><span style="width:@Percent(_usage.Text.Used, _usage.Text.Limit)%"></span></div>
-                <strong>تولید تصویر</strong>
-                <p>@_usage.Image.Used از @_usage.Image.Limit واحد · باقی‌مانده @_usage.Image.Remaining</p>
-                <div class="usage-bar image"><span style="width:@Percent(_usage.Image.Used, _usage.Image.Limit)%"></span></div>
-                <small>بازنشانی: @_usage.ResetsAtUtc.ToLocalTime().ToString("HH:mm")</small>
-            </div>
+        <div class="usage-reset-line">
+            <span class="usage-reset-line__item"><Icon Name="IconName.Time" Size="15" /> بازه سهمیه: امروز</span>
+            <span class="usage-reset-line__item usage-reset-line__item--muted">بازنشانی سهمیه: @_usage.ResetsAtUtc.ToLocalTime().ToString("HH:mm")</span>
         </div>
-        @if (Percent(_usage.Text.Used, _usage.Text.Limit) >= _usage.WarningPercent)
+
+        <div class="usage-summary">
+            @QuotaCard(_usage.Text, isImage: false)
+            @QuotaCard(_usage.Image, isImage: true)
+        </div>
+
+        @if (AnyNearWarning())
         {
-            <p class="usage-warning">بخش زیادی از ظرفیت امروز مصرف شده است؛ سهمیه در زمان اعلام‌شده دوباره در دسترس خواهد بود.</p>
-        }
-        <h3>تفکیک عملیات</h3>
-        @foreach (var item in _usage.Operations)
-        {
-            <div class="usage-operation"><span>@OperationLabel(item.Key)</span><span>@item.Value</span></div>
+            <div class="usage-warning" role="status">
+                <Icon Name="IconName.Bell" Size="16" />
+                <span>بخشی از سهمیه امروز به سقف خود نزدیک شده است. پس از بازنشانی، سهمیه دوباره کامل می‌شود.</span>
+            </div>
         }
     }
-    else if (_usageError is not null) { <p class="error-banner">@_usageError</p> }
+    else
+    {
+        <div class="usage-error" role="alert">
+            <div class="usage-error__text">
+                <strong>دریافت آمار سهمیه ممکن نشد</strong>
+                <span>@(_usageError ?? "اطلاعات سهمیه در دسترس نیست.")</span>
+            </div>
+            <button type="button" class="btn btn--ghost usage-error__retry" @onclick="RetryUsageAsync">
+                <Icon Name="IconName.Refresh" Size="15" /> تلاش دوباره
+            </button>
+        </div>
+    }
 </section>
 
 @if (_loaded)
@@ -58,15 +91,11 @@
             <label for="fullname">نام و نام خانوادگی *</label>
             <input id="fullname" type="text" @bind-value="_fullName" @bind-value:event="oninput" />
         </div>
-
         <div class="form-row">
             <div class="field">
                 <label for="level">مقطع *</label>
                 <select id="level" @bind="_level">
-                    @foreach (var l in TeachingLevels.All)
-                    {
-                        <option value="@l">@l</option>
-                    }
+                    @foreach (var level in TeachingLevels.All) { <option value="@level">@level</option> }
                 </select>
             </div>
             <div class="field">
@@ -74,23 +103,17 @@
                 <input id="grade" type="text" @bind-value="_grade" @bind-value:event="oninput" />
             </div>
         </div>
-
         <div class="field">
             <label for="subjects">دروس تدریسی *</label>
             <input id="subjects" type="text" @bind-value="_subjects" @bind-value:event="oninput" placeholder="مثلاً: علوم تجربی" />
         </div>
-
         <div class="field">
             <label for="style">سبک تدریس *</label>
             <select id="style" @bind="_style">
-                @foreach (var s in new[] { "تعاملی", "سخنرانی", "پروژه‌محور", "آزمایشی", "روایی" })
-                {
-                    <option value="@s">@s</option>
-                }
+                @foreach (var style in new[] { "تعاملی", "سخنرانی", "پروژه‌محور", "آزمایشی", "روایی" }) { <option value="@style">@style</option> }
             </select>
         </div>
-
-        <button type="button" class="btn" @onclick="Save" disabled="@_saving">
+        <button type="button" class="btn" @onclick="SaveAsync" disabled="@_saving">
             <Icon Name="IconName.Save" Size="16" /> ذخیره پروفایل
         </button>
     </div>
@@ -101,14 +124,15 @@ else
 }
 
 @code {
+    private const double DonutRadius = 48;
+    private const double DonutCircumference = 2 * Math.PI * DonutRadius;
+    private bool _usageLoading = true;
     private bool _loaded;
     private bool _saved;
     private bool _saving;
-    private bool _usageLoading = true;
     private UsageDto? _usage;
     private string? _usageError;
     private string? _error;
-
     private string _fullName = string.Empty;
     private string _level = TeachingLevels.MiddleSchool;
     private string _grade = string.Empty;
@@ -117,6 +141,7 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        await LoadUsageAsync();
         try
         {
             var teacher = await Api.GetTeacherAsync();
@@ -128,26 +153,32 @@ else
                 _subjects = teacher.Subjects;
                 _style = teacher.TeachingStyle;
             }
-            _loaded = true;
-            _usage = await Api.GetUsageAsync();
         }
-        catch (MadreseAIApiException ex)
-        {
-            _error = ex.Message;
-            _loaded = true;
-            _usageError = ex.Message;
-        }
+        catch (MadreseAIApiException ex) { _error = ex.Message; }
+        finally { _loaded = true; }
+    }
+
+    private async Task RetryUsageAsync() => await LoadUsageAsync();
+
+    private async Task LoadUsageAsync()
+    {
+        _usageLoading = true;
+        _usageError = null;
+        try { _usage = await Api.GetUsageAsync(); }
+        catch (MadreseAIApiException ex) { _usageError = ex.Message; }
         finally { _usageLoading = false; }
     }
 
-    private static int Percent(int used, int limit) => limit <= 0 ? 0 : Math.Clamp((int)Math.Round(100d * used / limit), 0, 100);
-    private static string OperationLabel(string key) => key switch
-    {
-        "lesson-plan" => "طرح درس", "content" => "محتوای آموزشی", "activity" => "فعالیت کلاسی", "quiz" => "آزمون",
-        "regenerate" => "تولید مجدد", "image" => "تصویر", "video-prompt" => "پرامپت ویدئو", _ => "سایر"
-    };
+    private bool AnyNearWarning() => _usage is not null &&
+        ((HasLimit(_usage.Text) && Percent(_usage.Text.Used, _usage.Text.Limit) >= _usage.WarningPercent) ||
+         (HasLimit(_usage.Image) && Percent(_usage.Image.Used, _usage.Image.Limit) >= _usage.WarningPercent));
 
-    private async Task Save()
+    private static bool HasLimit(UsageBucketDto bucket) => bucket.Limit > 0 && bucket.Used >= 0 && bucket.Remaining >= 0;
+    private static int Percent(int used, int limit) => limit <= 0 ? 0 : Math.Clamp((int)Math.Round(100d * used / limit), 0, 100);
+    private static string DonutDash(int percent) => $"{DonutCircumference * percent / 100d:F2} {DonutCircumference:F2}";
+    private static string DonutOffset(int percent) => (DonutCircumference * (1 - percent / 100d)).ToString("F2", CultureInfo.InvariantCulture);
+
+    private async Task SaveAsync()
     {
         _error = null;
         _saved = false;
@@ -164,13 +195,81 @@ else
             });
             _saved = true;
         }
-        catch (MadreseAIApiException ex)
-        {
-            _error = ex.Message;
-        }
-        finally
-        {
-            _saving = false;
-        }
+        catch (MadreseAIApiException ex) { _error = ex.Message; }
+        finally { _saving = false; }
     }
+
+    private RenderFragment QuotaCard(UsageBucketDto bucket, bool isImage) => __builder =>
+    {
+        var available = HasLimit(bucket);
+        var percent = available ? Percent(bucket.Used, bucket.Limit) : 0;
+        var variant = isImage ? "image" : "text";
+        var dash = DonutDash(percent);
+        <article class="@($"quota-card quota-card--{variant}")">
+            <header class="quota-card__head">
+                <span class="@($"quota-card__icon quota-card__icon--{variant}")">
+                    <Icon Name="@(isImage ? IconName.Image : IconName.Content)" Size="18" />
+                </span>
+                <div class="quota-card__title">
+                    <span class="quota-card__eyebrow">@(isImage ? "سهمیه تصویر" : "سهمیه متن و محتوا")</span>
+                    <strong>@(isImage ? "تصویر" : "متن و محتوا")</strong>
+                </div>
+                <span class="quota-card__period">روزانه</span>
+            </header>
+
+            @if (available)
+            {
+                <div class="quota-card__body">
+                    <div class="@($"quota-donut quota-donut--{variant}")" style="--dash:@dash; --track:@(DonutCircumference.ToString("F2", CultureInfo.InvariantCulture)); --offset:@DonutOffset(percent)">
+                        <svg viewBox="0 0 120 120" role="img" aria-label="@($"مصرف {percent} درصد از سهمیه {(isImage ? "تصویر" : "متن")}")">
+                            <circle class="quota-donut__track" cx="60" cy="60" r="@DonutRadius" />
+                            <circle class="quota-donut__value" cx="60" cy="60" r="@DonutRadius"
+                                    stroke-dasharray="@dash"
+                                    stroke-dashoffset="@DonutOffset(percent)" />
+                        </svg>
+                        <div class="quota-donut__center">
+                            <strong class="quota-donut__percent">@percent<small>٪</small></strong>
+                            <span>مصرف‌شده</span>
+                        </div>
+                    </div>
+
+                    <ul class="quota-stats">
+                        <li class="quota-stats__row">
+                            <span class="quota-stats__label"><i class="dot dot--total"></i> سهمیه کل</span>
+                            <strong>@bucket.Limit واحد</strong>
+                        </li>
+                        <li class="quota-stats__row">
+                            <span class="quota-stats__label"><i class="dot dot--used"></i> مصرف‌شده</span>
+                            <strong class="quota-stats__value--used">@bucket.Used واحد</strong>
+                        </li>
+                        <li class="quota-stats__row">
+                            <span class="quota-stats__label"><i class="dot dot--remaining"></i> باقی‌مانده</span>
+                            <strong class="quota-stats__value--remaining">@bucket.Remaining واحد</strong>
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="@($"quota-progress quota-progress--{variant}")" role="progressbar"
+                     aria-label="@($"نوار پیشرفت سهمیه {(isImage ? "تصویر" : "متن")}")"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent">
+                    <span style="width: @percent%"></span>
+                </div>
+
+                @if (percent >= _usage!.WarningPercent)
+                {
+                    <div class="quota-card__warn">
+                        <Icon Name="IconName.Bell" Size="14" />
+                        <span>به سقف سهمیه نزدیک شده‌اید (@percent٪)</span>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="quota-unavailable">
+                    <span class="quota-unavailable__icon"><Icon Name="IconName.Bulb" Size="20" /></span>
+                    <p>اطلاعات سهمیه @(isImage ? "تصویر" : "متن") در دسترس نیست.</p>
+                </div>
+            }
+        </article>
+    };
 }
