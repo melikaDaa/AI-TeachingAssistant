@@ -35,7 +35,7 @@ public class SectionGenerationService
             LessonPlanPromptBuilder.System,
             LessonPlanPromptBuilder.BuildUserPrompt(ctx),
             LessonPlanPromptBuilder.Temperature,
-            ai => new LessonPlanModel
+            ai => ai.LearningObjectives is null || ai.RequiredMaterials is null || ai.Segments is null || ai.Segments.Any(s => s is null) ? null! : new LessonPlanModel
             {
                 LearningObjectives = ai.LearningObjectives,
                 RequiredMaterials = ai.RequiredMaterials,
@@ -60,7 +60,7 @@ public class SectionGenerationService
             EducationalContentPromptBuilder.System,
             EducationalContentPromptBuilder.BuildUserPrompt(ctx),
             EducationalContentPromptBuilder.Temperature,
-            ai => new EducationalContentModel
+            ai => ai.KeyConcepts is null || ai.Examples is null || ai.CommonMisconceptions is null ? null! : new EducationalContentModel
             {
                 SimpleExplanation = ai.SimpleExplanation,
                 KeyConcepts = ai.KeyConcepts,
@@ -81,7 +81,7 @@ public class SectionGenerationService
             ActivityPromptBuilder.System,
             ActivityPromptBuilder.BuildUserPrompt(ctx),
             ActivityPromptBuilder.Temperature,
-            ai => new ActivityModel
+            ai => ai.Materials is null || ai.Instructions is null ? null! : new ActivityModel
             {
                 Title = ai.Title,
                 Objective = ai.Objective,
@@ -103,7 +103,7 @@ public class SectionGenerationService
             QuizPromptBuilder.System,
             QuizPromptBuilder.BuildUserPrompt(ctx),
             QuizPromptBuilder.Temperature,
-            ai => new QuizModel
+            ai => ai.Questions is null || ai.Questions.Any(q => q is null) ? null! : new QuizModel
             {
                 Questions = ai.Questions.Select(q => new QuestionModel
                 {
@@ -126,7 +126,7 @@ public class SectionGenerationService
             ImagePromptBuilder.System,
             ImagePromptBuilder.BuildUserPrompt(ctx),
             ImagePromptBuilder.Temperature,
-            ai => ai.Prompts.Select(p => new ImagePromptModel
+            ai => ai.Prompts is null || ai.Prompts.Any(p => p is null) ? null! : ai.Prompts.Select(p => new ImagePromptModel
             {
                 Subject = p.Subject,
                 VisualElements = p.VisualElements,
@@ -194,6 +194,7 @@ public class SectionGenerationService
 
             AiResponse response;
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            _logger?.LogDebug("Starting AI section {Section} attempt {Attempt}", section, attempt);
             try
             {
                 response = await _ai.CompleteAsync(new AiRequest(systemPrompt, attemptPrompt, Temperature: temperature), ct);
@@ -219,10 +220,11 @@ public class SectionGenerationService
                     ? ex.Message
                     : "در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Provider details stay in server logs (infrastructure layer); the teacher only sees a friendly message.
-                _logger?.LogWarning("AI generation failed after {DurationMs} ms via {Provider} for {Section}", sw.ElapsedMilliseconds, _ai.Name, section);
+                // Log only safe diagnostic metadata; never include prompt or provider response bodies.
+                _logger?.LogWarning(ex, "AI generation failed after {DurationMs} ms via {Provider} for {Section}; exceptionType={ExceptionType}",
+                    sw.ElapsedMilliseconds, _ai.Name, section, ex.GetType().Name);
                 return Result<TDomain>.Failure("در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
             }
 
@@ -249,7 +251,22 @@ public class SectionGenerationService
                 continue;
             }
 
-            var model = map(ai);
+            TDomain model;
+            try
+            {
+                model = map(ai);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NullReferenceException)
+            {
+                _logger?.LogWarning(ex, "AI response structure could not be mapped for {Section} (attempt {Attempt})", section, attempt);
+                lastError = "ساختار پاسخ سرویس هوش مصنوعی ناقص بود.";
+                continue;
+            }
+            if (model is null)
+            {
+                lastError = "ساختار پاسخ سرویس هوش مصنوعی ناقص بود.";
+                continue;
+            }
             var validationError = validate(model);
             if (validationError is not null)
             {

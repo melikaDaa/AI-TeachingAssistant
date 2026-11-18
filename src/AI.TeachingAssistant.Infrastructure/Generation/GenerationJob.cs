@@ -236,8 +236,36 @@ public sealed class GenerationJobWorker : BackgroundService
                 .SetProperty(x => x.UpdatedAtUtc, DateTime.UtcNow), ct);
         if (changed == 0) throw new InvalidOperationException("Worker no longer owns the job; stale result was fenced out.");
         if (status is GenerationJobStatus.Failed or GenerationJobStatus.Pending)
+        {
+            if (status == GenerationJobStatus.Failed)
+                await RestoreFailedLessonAsync(db, job, failure, ct);
             await SettleUsageInTransactionAsync(db, job, ct);
+        }
         await tx.CommitAsync(ct);
+    }
+
+    private static async Task RestoreFailedLessonAsync(AppDbContext db, GenerationJobRecord job, string? failure, CancellationToken ct)
+    {
+        var lesson = await db.Lessons.Include(x => x.Package).FirstOrDefaultAsync(
+            x => x.Id == job.LessonId && x.TeacherId == job.TeacherId, ct);
+        if (lesson is null) return;
+
+        // Do not overwrite a newer job's visible state. The queue permits multiple job keys
+        // for one lesson, so only restore while no other pending/processing job exists.
+        var anotherActiveJob = await db.GenerationJobs.AnyAsync(x => x.LessonId == job.LessonId && x.Id != job.Id
+            && (x.Status == GenerationJobStatus.Pending || x.Status == GenerationJobStatus.Processing), ct);
+        if (anotherActiveJob) return;
+
+        lesson.PackageStatus = lesson.Package is not null && lesson.Package.CompletedSections.Length > 0
+            ? PackageStatus.Ready : PackageStatus.Failed;
+        lesson.LastError = failure switch
+        {
+            "generation_failed" => "تولید محتوا کامل نشد؛ بخش‌های قبلی حفظ شده‌اند. می‌توانید دوباره تلاش کنید.",
+            "worker_failure" => "در پردازش تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.",
+            _ => "تولید محتوا ناموفق بود. لطفاً دوباره تلاش کنید."
+        };
+        lesson.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
     }
 
     private static async Task SettleUsageInTransactionAsync(AppDbContext db, GenerationJobRecord job, CancellationToken ct)

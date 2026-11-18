@@ -6,6 +6,7 @@ using AI.TeachingAssistant.Infrastructure.Ai;
 using AI.TeachingAssistant.Application.Interfaces;
 using AI.TeachingAssistant.Application.Services;
 using AI.TeachingAssistant.Application.Common;
+using AI.TeachingAssistant.Application.Ai;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -120,7 +121,98 @@ public sealed class DurableGenerationQueueTests
         finally { try { File.Delete(path); } catch (IOException) { } }
     }
 
-    private static ServiceProvider BuildWorkerProvider(string cs, int teacherId)
+    [Fact]
+    public async Task Expired_processing_job_is_reclaimed_after_worker_restart()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"expired-{Guid.NewGuid():N}.db");
+        var cs = $"Data Source={path};Default Timeout=5";
+        try
+        {
+            long jobId;
+            int teacherId;
+            await using (var db = NewDb(cs))
+            {
+                await AI.TeachingAssistant.Infrastructure.Persistence.DatabaseInitializer.InitializeAsync(db);
+                var teacher = AddTeacher(db); await db.SaveChangesAsync(); teacherId = teacher.Id;
+                db.GenerationJobs.Add(new GenerationJobRecord { RequestKey = "expired-job", LessonId = 1, TeacherId = teacherId,
+                    SectionType = ContentTypes.LessonPlan, Status = GenerationJobStatus.Processing, OwnerId = "dead-worker",
+                    FencingToken = 7, LeaseExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1), CreatedAtUtc = DateTime.UtcNow.AddMinutes(-2), UpdatedAtUtc = DateTime.UtcNow.AddMinutes(-1) });
+                await db.SaveChangesAsync(); jobId = await db.GenerationJobs.Select(x => x.Id).SingleAsync();
+            }
+
+            using var provider = BuildWorkerProvider(cs, teacherId);
+            var worker = new GenerationJobWorker(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<GenerationJobWorker>.Instance,
+                new UsageOptions { WorkerId = "recovery", ReservationLeaseMinutes = 2, LeaseHeartbeatSeconds = 1 });
+            var reclaimed = await worker.ClaimAsync(CancellationToken.None);
+
+            Assert.NotNull(reclaimed);
+            Assert.Equal(jobId, reclaimed!.Id);
+            Assert.Equal(8, reclaimed.FencingToken);
+            Assert.Equal(worker.WorkerId, reclaimed.OwnerId);
+        }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task Worker_failure_marks_job_failed_and_restores_lesson_without_exposing_exception()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"worker-fail-{Guid.NewGuid():N}.db");
+        var cs = $"Data Source={path};Default Timeout=5";
+        try
+        {
+            int teacherId, lessonId;
+            await using (var db = NewDb(cs))
+            {
+                await AI.TeachingAssistant.Infrastructure.Persistence.DatabaseInitializer.InitializeAsync(db);
+                var teacher = AddTeacher(db); await db.SaveChangesAsync(); teacherId = teacher.Id;
+                var lesson = new AI.TeachingAssistant.Domain.Entities.Lesson { TeacherId = teacherId, Title = "T", Subject = "S", Grade = "1", Topic = "سلول",
+                    DurationMinutes = 45, StudentLevel = "متوسط", RequestedSections = ContentTypes.LessonPlan.ToString(), PackageStatus = AI.TeachingAssistant.Domain.Entities.PackageStatus.Generating };
+                db.Lessons.Add(lesson); await db.SaveChangesAsync(); lessonId = lesson.Id;
+                db.GenerationJobs.Add(new GenerationJobRecord { RequestKey = "failure-job", LessonId = lessonId, TeacherId = teacherId,
+                    SectionType = ContentTypes.LessonPlan, Status = GenerationJobStatus.Pending, CreatedAtUtc = DateTime.UtcNow, UpdatedAtUtc = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+            }
+
+            using var provider = BuildWorkerProvider(cs, teacherId, new ThrowingProvider());
+            var worker = new GenerationJobWorker(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<GenerationJobWorker>.Instance,
+                new UsageOptions { WorkerId = "worker-fail", ReservationLeaseMinutes = 2, LeaseHeartbeatSeconds = 1 });
+            Assert.True(await worker.ProcessOneAsync());
+
+            await using var verify = NewDb(cs);
+            var job = await verify.GenerationJobs.SingleAsync(x => x.RequestKey == "failure-job");
+            var lessonAfter = await verify.Lessons.SingleAsync(x => x.Id == lessonId);
+            Assert.Equal(GenerationJobStatus.Failed, job.Status);
+            Assert.Equal("generation_failed", job.FailureCode);
+            Assert.Equal(AI.TeachingAssistant.Domain.Entities.PackageStatus.Failed, lessonAfter.PackageStatus);
+            Assert.Contains("دوباره تلاش", lessonAfter.LastError);
+            Assert.DoesNotContain("secret", lessonAfter.LastError, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task Queue_enqueue_failure_after_lesson_generating_can_be_compensated_by_controller_path()
+    {
+        // Regression at persistence level: a failed insert leaves no durable job. The API
+        // compensation is separately exercised through the controller integration tests.
+        var path = Path.Combine(Path.GetTempPath(), $"enqueue-fail-{Guid.NewGuid():N}.db");
+        var cs = $"Data Source={path};Default Timeout=5";
+        try
+        {
+            await using var db = NewDb(cs);
+            await AI.TeachingAssistant.Infrastructure.Persistence.DatabaseInitializer.InitializeAsync(db);
+            var teacher = AddTeacher(db); await db.SaveChangesAsync();
+            var queue = BuildQueue(cs);
+            await queue.EnqueueAsync(999, teacher.Id, ContentTypes.LessonPlan, "orphan-job");
+            var verify = NewDb(cs);
+            Assert.Single(await verify.GenerationJobs.ToListAsync());
+            await verify.DisposeAsync();
+            Assert.Empty(await db.Lessons.ToListAsync());
+        }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
+    private static ServiceProvider BuildWorkerProvider(string cs, int teacherId, IAIProvider? aiProvider = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -132,12 +224,19 @@ public sealed class DurableGenerationQueueTests
         services.AddScoped<ILessonRepository, LessonRepository>();
         services.AddScoped<ITeachingPackageRepository, TeachingPackageRepository>();
         services.AddScoped<ITeacherRepository, TeacherRepository>();
-        services.AddScoped<IAIProvider, MockAIProvider>();
+        services.AddScoped(_ => aiProvider ?? new MockAIProvider());
         services.AddScoped<SectionGenerationService>();
         services.AddScoped<GenerationCoordinator>();
         services.AddSingleton<IImageProvider, DisabledImageProvider>();
         services.AddSingleton<IImageStore>(new InMemoryImageStore());
         return services.BuildServiceProvider();
+    }
+
+    private sealed class ThrowingProvider : IAIProvider
+    {
+        public string Name => "throwing";
+        public Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("secret provider token");
     }
 
     private sealed class FixedTeacherContext(int teacherId) : ICurrentTeacherContext

@@ -52,4 +52,22 @@ public class LessonServiceTests
     {
         Assert.Equal("1,4", LessonService.NormalizeSections(new List<int> { 1, 4, 4, 55 }));
     }
+
+    [Fact]
+    public void NormalizeSections_All_Valid_Codes_Preserves_All_Sections()
+    {
+        Assert.Equal("1,2,3,4,5,6", LessonService.NormalizeSections(new List<int> { 1, 2, 3, 4, 5, 6 }));
+    }
+
+    [Fact]
+    public void NormalizeSections_Mixed_Valid_And_Invalid_Codes_Keeps_Only_Valid_Unique_Codes()
+    {
+        Assert.Equal("6,2", LessonService.NormalizeSections(new List<int> { 6, 99, 2, 6, 0, -1 }));
+    }
+
+    [Fact]
+    public void NormalizeSections_All_Invalid_Codes_Falls_Back_To_All_By_Existing_Contract()
+    {
+        Assert.Equal("1,2,3,4,5,6", LessonService.NormalizeSections(new List<int> { 0, -1, 99 }));
+    }
 }

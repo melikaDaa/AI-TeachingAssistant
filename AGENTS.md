@@ -58,8 +58,8 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 - **Mock Provider: Available** — پیش‌فرض (`AI_PROVIDER=mock` یا نامشخص)
 - فعال‌سازی xKiro: `AI_PROVIDER=xkiro` + `AI_API_KEY` (یا `XKIRO_API_KEY`)
 - **API Key: فقط Environment Variable / Secret Manager** — هرگز در repo، log یا exception
-- Model از `AI_MODEL` (پیش‌فرض `qwen/qwen3.5-flash:free`؛ فرمت vendor/model از کاتالوگ xKiro)؛ Base URL از `AI_BASE_URL` (پیش‌فرض xKiro)
-- مدل جایگزین از `AI_FALLBACK_MODEL` / کلید `AI:FallbackModel` خوانده می‌شود؛ مقدار مؤثر به تنظیمات runtime وابسته است (در `Api/appsettings.json` فعلی مقدار دارد). اگر مقدار خالی باشد failover خاموش است؛ در خطاهای گذرای دسترس‌پذیری فقط یک تلاش روی مدل جایگزین انجام می‌شود.
+- مدل اصلی پیش‌فرض: `stealth/big-pickle`؛ تنظیم‌شده در `Api/appsettings.json` و قابل override با `AI_MODEL`. مدل جایگزین تنظیم‌شده: `mistralai/mistral-large-2512` و قابل override با `AI_FALLBACK_MODEL`.
+- مقادیر environment در runtime بر appsettings اولویت دارند؛ `AI_PROVIDER` نیز باید `xkiro` باشد تا درخواست به provider واقعی برود (در غیر این صورت Mock استفاده می‌شود). Fallback تنها برای خطاهای گذرای دسترس‌پذیری و حداکثر یک بار اجرا می‌شود؛ احراز هویت/مدل نامعتبر ممکن است failover نکند.
 - Prompt Builder جدا برای هر بخش در `src/AI.TeachingAssistant.Application/Prompts/`
 - خروجی AI با `AiResponseValidator` اعتبارسنجی می‌شود (۱ retry؛ invalid JSON → تلاش دوم → در صورت شکست Failed)
 - هر builder پرامپت یک `Temperature` اختصاصی دارد (آزمون 0.3؛ طرح/محتوا 0.7؛ فعالیت/پرامپت‌ها 0.8)؛ بعد از هر بخش، زمینه فشرده‌ای از طرح درس/محتوای همان بسته (`SharedLessonContext`) به پرامپت بخش‌های بعدی تزریق می‌شود؛ کنترل خلوص زبان فارسی (نویسه‌های زبان‌های دیگر / لاتین بیرون از «فارسی (English)»؛ اندازه‌های کاغذ مثل A4 مجازند) و retry خطاهای گذرای Provider نیز در `SectionGenerationService` است؛ مصرف توکن واقعی هر فراخوانی از `usage` گیت‌وی خوانده و لاگ می‌شود (`AiResponse.Usage` + خط `Token usage for …`)

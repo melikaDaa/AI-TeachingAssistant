@@ -20,10 +20,16 @@ public class OpenAiCompatibleProviderTests
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         public string Messages { get; private set; } = string.Empty;
+        public string ExceptionDetails { get; private set; } = string.Empty;
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter) => Messages += formatter(state, exception) + "\n";
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages += formatter(state, exception) + "\n";
+            if (exception is not null)
+                ExceptionDetails += exception.ToString() + "\n";
+        }
     }
 
     /// <summary>Serves queued responses in order and records every request body it saw.</summary>
@@ -38,6 +44,16 @@ public class OpenAiCompatibleProviderTests
             var response = responses[Math.Min(_next, responses.Length - 1)];
             _next++;
             return Task.FromResult(response);
+        }
+    }
+
+    private sealed class ThrowingFormatHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            throw new FormatException("test-format-failure");
         }
     }
 
@@ -128,6 +144,25 @@ public class OpenAiCompatibleProviderTests
         Assert.Null(result.Usage);
     }
 
+    [Fact]
+    public async Task UnexpectedFormatException_IsLoggedWithStackAndNotRetried()
+    {
+        var handler = new ThrowingFormatHandler();
+        var logger = new CapturingLogger<OpenAiCompatibleProvider>();
+        var provider = new OpenAiCompatibleProvider(
+            new HttpClient(handler) { BaseAddress = new Uri("https://gateway.test/v1/") },
+            new OpenAiCompatibleOptions { ApiKey = "test-key", Model = "primary-model", TimeoutSeconds = 10 },
+            logger);
+
+        await Assert.ThrowsAsync<FormatException>(() => provider.CompleteAsync(new AiRequest("s", "u")));
+
+        Assert.Equal(1, handler.Calls);
+        Assert.Contains("AI diagnostic failure", logger.Messages);
+        Assert.DoesNotContain("test-key", logger.Messages);
+        Assert.Contains("test-format-failure", logger.Messages);
+        Assert.Contains("FormatException", logger.Messages);
+    }
+
     // ---------- Phase 3: normal path ----------
 
     [Fact]
@@ -214,6 +249,20 @@ public class OpenAiCompatibleProviderTests
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.Forbidden)]
     public async Task AuthFailure_NeverFallsOver(HttpStatusCode status)
+    {
+        var handler = new QueueHandler(Status(status), Ok());
+        var ex = await Assert.ThrowsAsync<AiProviderException>(
+            () => Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u")));
+
+        Assert.False(ex.IsTransient);
+        Assert.Single(handler.RequestBodies);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task ClientError_DoesNotFallback(HttpStatusCode status)
     {
         var handler = new QueueHandler(Status(status), Ok());
         var ex = await Assert.ThrowsAsync<AiProviderException>(

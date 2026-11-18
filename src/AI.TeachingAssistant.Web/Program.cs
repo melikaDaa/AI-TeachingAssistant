@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using AI.TeachingAssistant.Web.Services;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -161,6 +162,19 @@ static string ResolveInternalApiBaseUrl(IConfiguration configuration)
 }
 
 builder.Services.AddTeachingAssistantInfrastructure(builder.Configuration, builder.Environment.IsDevelopment());
+
+// SQLite relative paths are resolved against the process working directory, which
+// differs between `dotnet run`, IDE launches and published deployments. Anchor the
+// default local database to the Web content root so startup migrations and requests
+// always use the same file. Explicitly configured absolute paths remain untouched.
+var configuredConnectionString = builder.Configuration.GetConnectionString("Default");
+if (string.IsNullOrWhiteSpace(configuredConnectionString) ||
+    string.Equals(configuredConnectionString.Trim(), "Data Source=madreseai.db", StringComparison.OrdinalIgnoreCase))
+{
+    var webDatabasePath = Path.Combine(builder.Environment.ContentRootPath, "madreseai.db");
+    builder.Services.AddDbContext<AI.TeachingAssistant.Infrastructure.Persistence.AppDbContext>(options =>
+        options.UseSqlite($"Data Source={webDatabasePath}"));
+}
 
 builder.Services.AddHttpClient<AI.TeachingAssistant.Web.Services.MadreseAIApiClient>(http =>
 {

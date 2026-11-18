@@ -2,6 +2,7 @@
 @attribute [Microsoft.AspNetCore.Authorization.Authorize]
 @inject MadreseAIApiClient Api
 @inject NavigationManager Nav
+@inject ILogger<NewLesson> Logger
 
 <PageTitle>مدرس‌یار — ساخت محتوای آموزشی</PageTitle>
 
@@ -44,6 +45,14 @@
     {
         <div class="error-banner" role="alert">
             <Icon Name="IconName.Bell" Size="17" /> @_error
+        </div>
+    }
+
+    @if (_profileWarning is not null)
+    {
+        <div class="mode-note" role="status">
+            @_profileWarning
+            <button type="button" class="btn btn-secondary" @onclick="LoadTeacherProfileAsync">تلاش دوباره</button>
         </div>
     }
 
@@ -215,6 +224,8 @@
     private HashSet<int> _selected = new() { 1, 2, 3, 4, 5, 6 };
 
     private string? _error;
+    private string? _profileWarning;
+    private int? _createdLessonId;
 
     private bool IsFullPackage => _selected.Count == SectionMeta.All.Count;
 
@@ -253,15 +264,45 @@
             _ => new HashSet<int> { 1, 2, 3, 4, 5, 6 },
         };
 
-        var teacher = await Api.GetTeacherAsync();
-        if (teacher is not null)
+        try
         {
-            _grade = teacher.Grade;
-            _subject = teacher.Subjects
+            await LoadTeacherProfileAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            _profileWarning = "بارگذاری پروفایل انجام نشد؛ می‌توانید اطلاعات درس را دستی وارد کنید.";
+        }
+        catch (HttpRequestException)
+        {
+            _profileWarning = "ارتباط با پروفایل برقرار نشد؛ اطلاعات درس را دستی وارد کنید.";
+        }
+        catch (Exception)
+        {
+            _profileWarning = "پروفایل بارگذاری نشد؛ اطلاعات درس را دستی وارد کنید.";
+        }
+    }
+
+    private async Task LoadTeacherProfileAsync()
+    {
+        try
+        {
+            var teacher = await Api.GetTeacherAsync();
+            if (teacher is null)
+            {
+                _profileWarning = "پروفایل در دسترس نیست؛ اطلاعات درس را دستی وارد کنید.";
+                return;
+            }
+
+            _grade = teacher.Grade?.Trim() ?? string.Empty;
+            _subject = (teacher.Subjects ?? string.Empty)
                 .Split('،', ',')
                 .Select(s => s.Trim())
                 .FirstOrDefault(s => s.Length > 0 && s != "و") ?? string.Empty;
+            _profileWarning = null;
         }
+        catch (OperationCanceledException) { _profileWarning = "بارگذاری پروفایل انجام نشد؛ می‌توانید اطلاعات درس را دستی وارد کنید."; }
+        catch (HttpRequestException) { _profileWarning = "ارتباط با پروفایل برقرار نشد؛ اطلاعات درس را دستی وارد کنید."; }
+        catch (Exception) { _profileWarning = "پروفایل بارگذاری نشد؛ اطلاعات درس را دستی وارد کنید."; }
     }
 
     private void GoStep2()
@@ -306,6 +347,11 @@
 
     private async Task Generate()
     {
+        if (_generating)
+        {
+            return;
+        }
+
         _error = null;
         if (_selected.Count == 0)
         {
@@ -314,31 +360,111 @@
         }
 
         _generating = true;
+        var correlationId = Guid.NewGuid().ToString("N");
         try
         {
-            var created = await Api.CreateLessonAsync(new CreateLessonRequest
+            if (_createdLessonId is null)
             {
-                Title = _title,
-                Subject = _subject,
-                Grade = _grade,
-                Topic = _topic,
-                DurationMinutes = _duration,
-                StudentLevel = _level,
-                StudentCount = _studentCount,
-                SessionStyle = string.IsNullOrWhiteSpace(_sessionStyle) ? null : _sessionStyle,
-                AvailableResources = string.IsNullOrWhiteSpace(_resources) ? null : _resources,
-                AdditionalInstructions = string.IsNullOrWhiteSpace(_instructions) ? null : _instructions,
-                RequestedSections = _selected.OrderBy(x => x).ToList(),
-            });
+                var createAttemptId = correlationId;
+                _error = null;
+                Logger.LogInformation("Lesson workflow stage {Stage} started. CorrelationId={CorrelationId}", "Create", createAttemptId);
+                try
+                {
+                    var created = await Api.CreateLessonAsync(new CreateLessonRequest
+                    {
+                        Title = _title,
+                        Subject = _subject,
+                        Grade = _grade,
+                        Topic = _topic,
+                        DurationMinutes = _duration,
+                        StudentLevel = _level,
+                        StudentCount = _studentCount,
+                        SessionStyle = string.IsNullOrWhiteSpace(_sessionStyle) ? null : _sessionStyle,
+                        AvailableResources = string.IsNullOrWhiteSpace(_resources) ? null : _resources,
+                        AdditionalInstructions = string.IsNullOrWhiteSpace(_instructions) ? null : _instructions,
+                        RequestedSections = _selected.OrderBy(x => x).ToList(),
+                    });
 
-            await Api.StartGenerationAsync(created!.Id);
+                    if (created is null || created.Id <= 0)
+                        throw new MadreseAIApiException("پاسخ سامانه برای ساخت درس معتبر نبود.");
 
-            Nav.NavigateTo($"/lessons/{created.Id}");
+                    _createdLessonId = created.Id;
+                    Logger.LogInformation("Lesson workflow stage {Stage} succeeded. CorrelationId={CorrelationId} LessonId={LessonId}", "Create", createAttemptId, created.Id);
+                }
+                catch (Exception ex)
+                {
+                    _createdLessonId = null;
+                    LogWorkflowFailure("Create", createAttemptId, ex);
+                    _error = ex is MadreseAIApiException apiError
+                        ? apiError.Message
+                        : GetSafeFailureMessage(ex);
+                    return;
+                }
+            }
+
+            var lessonId = _createdLessonId.Value;
+            Logger.LogInformation("Lesson workflow stage {Stage} started. CorrelationId={CorrelationId} LessonId={LessonId}", "Generation", correlationId, lessonId);
+            try
+            {
+                await Api.StartGenerationAsync(lessonId);
+                Logger.LogInformation("Lesson workflow stage {Stage} accepted. CorrelationId={CorrelationId} LessonId={LessonId}", "Generation", correlationId, lessonId);
+                Nav.NavigateTo($"/lessons/{lessonId}");
+            }
+            catch (Exception ex)
+            {
+                LogWorkflowFailure("Generation", correlationId, ex, lessonId);
+                _error = ex is MadreseAIApiException apiError
+                    ? $"درس ذخیره شد، اما شروع تولید انجام نشد. {apiError.Message} می‌توانید دوباره تلاش کنید."
+                    : GetSafeFailureMessage(ex, generationFailed: true);
+            }
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex)
         {
-            _error = ex.Message;
+            // Catch only failures outside the explicitly separated API stages (for example navigation/UI).
+            LogWorkflowFailure("Workflow", correlationId, ex, _createdLessonId);
+            _error = GetSafeFailureMessage(ex, generationFailed: _createdLessonId.HasValue);
+        }
+        finally
+        {
             _generating = false;
         }
+    }
+
+    private void LogWorkflowFailure(string stage, string correlationId, Exception exception, int? lessonId = null)
+    {
+        // Exception details and stack trace stay in the server-side logger; never log lesson form fields or request/response bodies.
+        Logger.LogError(
+            "Lesson workflow failed. Stage={Stage} CorrelationId={CorrelationId} LessonId={LessonId} ExceptionType={ExceptionType} SafeMessage={SafeMessage} StackTrace={StackTrace}",
+            stage, correlationId, lessonId, exception.GetType().FullName, GetSafeExceptionMessage(exception), exception.StackTrace);
+    }
+
+    private static string GetSafeFailureMessage(Exception exception, bool generationFailed = false)
+    {
+        if (exception is OperationCanceledException)
+            return generationFailed
+                ? "درس ذخیره شد، اما درخواست شروع تولید کامل نشد. می‌توانید دوباره تلاش کنید."
+                : "ساخت درس انجام نشد یا زمان درخواست به پایان رسید. لطفاً دوباره تلاش کنید.";
+        if (exception is HttpRequestException)
+            return generationFailed
+                ? "درس ذخیره شد، اما ارتباط برای شروع تولید برقرار نشد. می‌توانید دوباره تلاش کنید."
+                : "ارتباط با سامانه برقرار نشد؛ درس ساخته نشد. لطفاً دوباره تلاش کنید.";
+        return generationFailed
+            ? "درس ذخیره شد، اما شروع تولید با مشکل روبه‌رو شد. می‌توانید دوباره تلاش کنید."
+            : "ساخت درس با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.";
+    }
+
+    private static string GetSafeExceptionMessage(Exception exception)
+    {
+        // Do not write arbitrary exception messages: lower layers may include request data or credentials.
+        return exception switch
+        {
+            MadreseAIApiException => "API request returned an application error.",
+            HttpRequestException => "HTTP transport failed.",
+            OperationCanceledException => "Operation was canceled or timed out.",
+            System.Text.Json.JsonException => "JSON processing failed.",
+            Microsoft.EntityFrameworkCore.DbUpdateException => "Database update failed.",
+            Microsoft.Data.Sqlite.SqliteException => "SQLite operation failed.",
+            _ => "Unexpected exception; details are restricted."
+        };
     }
 }

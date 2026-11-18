@@ -47,10 +47,12 @@ public static class DependencyInjection
         // Environment variables win over appsettings (spec Step 3 §5):
         //   AI_PROVIDER / AI_API_KEY / AI_BASE_URL / AI_MODEL  — generic
         //   XKIRO_API_KEY                                      — xKiro-specific alias
-        aiOptions.ApiKey = FirstNonEmpty(
+        var resolvedApiKey = ResolveApiKey(
             Environment.GetEnvironmentVariable("AI_API_KEY"),
             Environment.GetEnvironmentVariable("XKIRO_API_KEY"),
             aiOptions.ApiKey);
+        aiOptions.ApiKey = resolvedApiKey.Value;
+        LogApiKeyMetadata(resolvedApiKey);
         aiOptions.BaseUrl = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_BASE_URL"), aiOptions.BaseUrl);
         aiOptions.Model = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_MODEL"), aiOptions.Model);
         // Phase 3: optional fallback model (failover OFF unless set).
@@ -137,4 +139,42 @@ public static class DependencyInjection
 
     private static string FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+
+    public static ApiKeyResolution ResolveApiKey(string? genericEnvironment, string? xKiroEnvironment, string? configured)
+    {
+        var (source, value) = !string.IsNullOrWhiteSpace(genericEnvironment)
+            ? ("AI_API_KEY", genericEnvironment!)
+            : !string.IsNullOrWhiteSpace(xKiroEnvironment)
+                ? ("XKIRO_API_KEY", xKiroEnvironment!)
+                : !string.IsNullOrWhiteSpace(configured)
+                    ? ("configuration", configured!)
+                    : ("none", string.Empty);
+
+        return new ApiKeyResolution(source, value, value.Length, value.Length == 0,
+            value.Length > 0 && char.IsWhiteSpace(value[0]), value.Length > 0 && char.IsWhiteSpace(value[^1]),
+            Positions(value, '\r'), Positions(value, '\n'));
+    }
+
+    private static string Positions(string value, char character)
+    {
+        var positions = Enumerable.Range(0, value.Length).Where(i => value[i] == character).ToArray();
+        if (positions.Length == 0) return "none";
+        var start = positions.Contains(0);
+        var end = positions.Contains(value.Length - 1);
+        var inside = positions.Any(i => i > 0 && i < value.Length - 1);
+        return string.Join('+', new[] { start ? "start" : null, end ? "end" : null, inside ? "inside" : null }.Where(x => x is not null));
+    }
+
+    private static void LogApiKeyMetadata(ApiKeyResolution metadata)
+    {
+        Console.WriteLine(
+            $"info: AI API key metadata: source={metadata.Source}, empty={metadata.Empty}, length={metadata.Length}, edgeWhitespace={metadata.EdgeWhitespace}, CR={metadata.CrPositions}, LF={metadata.LfPositions}");
+    }
+
+    public sealed record ApiKeyResolution(string Source, string Value, int Length, bool Empty,
+        bool LeadingWhitespace, bool TrailingWhitespace, string CrPositions, string LfPositions)
+    {
+        public string EdgeWhitespace => LeadingWhitespace || TrailingWhitespace
+            ? $"leading:{LeadingWhitespace},trailing:{TrailingWhitespace}" : "none";
+    }
 }

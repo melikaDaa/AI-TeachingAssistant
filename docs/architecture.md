@@ -126,7 +126,7 @@ OpenAiCompatibleProvider                Infrastructure/Ai/OpenAiCompatibleProvid
   - فعال‌سازی: AI_PROVIDER=xkiro (یا openai) — پیش‌فرض امن mock است
   - ApiKey فقط از env/secret: AI_API_KEY یا XKIRO_API_KEY — هرگز در repo/log/exception نیست
   - خطاهای فارسی استاندارد: کلید تنظیم نشده / احراز هویت ناموفق / rate limit / timeout
-  - Model پیش‌فرض: qwen/qwen3.5-flash:free (قابل override با AI_MODEL؛ فرمت vendor/model از کاتالوگ GET /v1/models)
+  - Model پیش‌فرض/configured: stealth/big-pickle (قابل override با AI_MODEL؛ شناسه باید در کاتالوگ xKiro موجود و برای حساب قابل استفاده باشد)
 ```
 
 وضعیت اتصال (بروزرسانی Step 3):
@@ -136,14 +136,15 @@ Real AI Provider: Implemented — xKiro (OpenAI-compatible)
 Base URL:         https://api.xkiro.com/v1
 Provider:         xKiro
 Authentication:   API Key via environment variable (AI_API_KEY یا XKIRO_API_KEY)
-Model:            From configuration (AI_MODEL؛ پیش‌فرض qwen/qwen3.5-flash:free، فرمت vendor/model)
-Mock Provider:    Available (پیش‌فرض توسعه)
+Model:            stealth/big-pickle (قابل override با AI_MODEL؛ مقدار environment بر appsettings اولویت دارد)
+Fallback:         mistralai/mistral-large-2512 (قابل override با AI_FALLBACK_MODEL؛ فقط برای خطاهای transient)
+Mock Provider:    Available (پیش‌فرض؛ مقدار AI_PROVIDER باید xkiro/openai باشد تا provider واقعی فعال شود)
 RAG:              Not implemented
 ```
 
-- **Prompt Builders** (`Application/Prompts/`): `PromptContextBuilder` (پرامپت لایه‌ای مشترک: نقش دستیار + پروفایل معلم + مشخصات درس + hint سطح + سبک تدریس + زمینه مشترک بخش‌های قبلی + قواعد کیفیت سراسری فارسی/ضد-hallucination) و شش builder جدا: `LessonPlanPromptBuilder`, `EducationalContentPromptBuilder`, `ActivityPromptBuilder`, `QuizPromptBuilder`, `ImagePromptBuilder`, `VideoPromptBuilder` — هر builder یک `Temperature` اختصاصی دارد (0.3 آزمون، 0.7 طرح/محتوا، 0.8 فعالیت/پرامپت‌ها) و زمینه مشترک بخش‌ها از `SharedLessonContext` می‌آید (`GenerationContext.Shared`؛ در `GenerationCoordinator.BuildSharedContext` از طرح درس/محتوای موجود بسته ساخته می‌شود). `SectionGenerationService` علاوه بر اعتبارسنجی ساختار، کنترل خلوص زبان فارسی انجام می‌دهد (نویسه‌های چینی/روسی/... یا واژه لاتین بیرون از الگوی «فارسی (English)»؛ اصطلاحات استاندارد اندازه کاغذ مثل «برگه A4» مجاز است تا false-positive و retry بی‌مورد رخ ندهد — رد شدن یک snippet کوتاه تشخیصی در لاگ می‌نویسد) و خطاهای گذرای Provider (timeout/شبکه/429/5xx) را یک‌بار دوباره امتحان می‌کند. **اندازه‌گیری توکن (فاز ۲):** `OpenAiCompatibleProvider` مقدار `usage` پاسخ گیت‌وی (prompt/completion/total tokens) را در `AiResponse.Usage` برمی‌گرداند و لاگ می‌کند؛ `SectionGenerationService` جمع واقعی توکن هر بخش را با تعداد تلاش‌ها لاگ می‌کند (`Token usage for …`). **مدیریت مدل و failover کنترل‌شده (فاز ۳):** مدل اصلی `qwen/qwen3.5-flash:free` می‌ماند و مدل جایگزین اختیاری `FallbackModel` دارد (پیش‌فرض خالی = failover غیرفعال؛ مقدار فعلی `qwen/qwen3.7-flash:free` — وجود در کاتالوگ ۱۴۱ مدلی و کارکرد واقعی‌اش با فراخوانی xKiro تأیید شده). در `OpenAiCompatibleProvider` فقط برای خطاهای گذرای دسترس‌پذیری (timeout/شبکه/429/5xx — همان طبقه‌بندی `IsTransient`) یک تلاش واحد با همان قرارداد کامل درخواست (همان پرامپت/دما/MaxTokens؛ تنها مدل فرق می‌کند) روی مدل جایگزین انجام می‌شود؛ خطاهای قطعی (کلید ناموجود/احراز هویت/پارس/محتوای خالی) هرگز failover نمی‌شوند، حلقه یا failover بازگشتی وجود ندارد و در مسیر عادی (موفقیت مدل اصلی) هیچ درخواست اضافه‌ای زده نمی‌شود — رجیستری لاگ: `AI failover: … failed (transient); retrying once via fallback model …`.
+- **Prompt Builders و generation:** جزئیات prompt، اعتبارسنجی فارسی، اندازه‌گیری token و retry در `SectionGenerationService` و builderهای Application پیاده‌سازی شده‌اند. مدل اصلی تنظیم‌شده `stealth/big-pickle` و fallback `mistralai/mistral-large-2512` هستند (قابل override با `AI_MODEL` و `AI_FALLBACK_MODEL`). fallback حداکثر یک بار و تنها برای خطاهای گذرا اجرا می‌شود؛ خطای احراز هویت یا شناسه نامعتبر الزاماً failover نمی‌کند. موجودبودن مدل و مجوز حساب باید در کاتالوگ/runtime xKiro تأیید شود.
 - **Regeneration (`تولید مجدد`):** رجنیریت یک بخش، هشی فشرده از خروجی قبلی را فقط به‌عنوان «مرجع تفاوت» به پرامپت اضافه می‌کند (`RegenerationInfo` در `GenerationContext`؛ بلاک مشترک در `PromptContextBuilder.AppendRegenerationBlock`؛ ساخت در `GenerationCoordinator.BuildRegeneration`) — مدل صریحاً از کپی/پارافریز نسخه‌ی قبلی منع می‌شود و باید رویکرد آموزشی متفاوتی بدهد. کنترل تکراری سبک (Jaccard ≥0.65 + بازاستفاده ≥60٪ خطوط، بدون embedding) در `RegenerationSupport.IsNearDuplicate` با حداکثر یک retry با «توجه ویژه» تنوع، در `SectionGenerationService`. Controller/worker وضعیت درس را قبل از ۲۰۲/اجرا به Generating می‌برند تا polling هرگز رجنیریت را بی‌اثر نبیند؛ در شکست، وضعیت قبلی (Ready برای بسته‌ی کامل، وگرنه Failed) برمی‌گردد و محتوای قبلی دست‌نخورده می‌ماند.
-- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (Provider/ApiKey/BaseUrl/Model/FallbackModel/TimeoutSeconds/MaxTokens)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`)
+- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (مدل اصلی `stealth/big-pickle` و fallback `mistralai/mistral-large-2512`)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`). provider پیش‌فرض Mock است؛ برای xKiro باید `AI_PROVIDER=xkiro` و کلید از محیط/Secret Manager تنظیم شود. شناسه و مجازبودن مدل باید در کاتالوگ و حساب runtime بررسی شود.
 
 ## Dependency Injection
 

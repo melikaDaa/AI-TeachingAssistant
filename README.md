@@ -28,7 +28,8 @@ Configuration comes from environment variables; never commit secrets:
 ```bash
 AI_PROVIDER=xkiro           # default: mock; `openai` is also accepted
 AI_API_KEY=<secret>         # or XKIRO_API_KEY
-# Optional: AI_BASE_URL, AI_MODEL, AI_FALLBACK_MODEL
+# Optional: AI_BASE_URL, AI_MODEL (default: stealth/big-pickle), AI_FALLBACK_MODEL (default: mistralai/mistral-large-2512)
+# To use xKiro rather than the default mock provider, set AI_PROVIDER=xkiro and provide AI_API_KEY (or XKIRO_API_KEY).
 ```
 
 The configured default Base URL, model, and optional fallback are in

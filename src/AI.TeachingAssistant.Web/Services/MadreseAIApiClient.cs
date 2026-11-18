@@ -70,7 +70,28 @@ public class MadreseAIApiClient
     private static async Task<T?> Read<T>(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
-            return await response.Content.ReadFromJsonAsync<T>();
+        {
+            try
+            {
+                var value = await response.Content.ReadFromJsonAsync<T>();
+                if (value is null)
+                    throw new MadreseAIApiException("پاسخ سامانه کامل نبود. لطفاً دوباره تلاش کنید.");
+
+                return value;
+            }
+            catch (MadreseAIApiException)
+            {
+                throw;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                throw new MadreseAIApiException("پاسخ سامانه قابل خواندن نبود. لطفاً دوباره تلاش کنید.");
+            }
+            catch (NotSupportedException)
+            {
+                throw new MadreseAIApiException("پاسخ سامانه قابل خواندن نبود. لطفاً دوباره تلاش کنید.");
+            }
+        }
 
         throw new MadreseAIApiException(await ExtractError(response) ?? "در انجام درخواست مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
     }

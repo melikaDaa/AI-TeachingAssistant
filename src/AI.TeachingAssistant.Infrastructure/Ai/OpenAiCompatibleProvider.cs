@@ -15,7 +15,7 @@ public sealed class OpenAiCompatibleOptions
 
     public string ApiKey { get; set; } = string.Empty;
     public string BaseUrl { get; set; } = "https://api.xkiro.com/v1";
-    public string Model { get; set; } = "qwen/qwen3.5-flash:free";  // vendor/model — must exist in the gateway catalog
+    public string Model { get; set; } = "stealth/big-pickle";  // vendor/model — must exist in the gateway catalog
 
     /// <summary>
     /// Phase 3 controlled failover: used ONLY when the primary model fails with a transient
@@ -87,57 +87,125 @@ public class OpenAiCompatibleProvider : IAIProvider
             "AI request via {Model}: systemChars={System} userChars={User} maxTokens={Max}",
             model, request.SystemPrompt.Length, request.UserPrompt.Length, request.MaxTokens);
 
-        var body = new ChatRequest(
-            Model: model,
-            Messages: new[]
-            {
-                new ChatMessage("system", request.SystemPrompt),
-                new ChatMessage("user", request.UserPrompt),
-            },
-            Temperature: request.Temperature,
-            MaxTokens: Math.Min(request.MaxTokens, _options.MaxTokens));
+        ChatRequest body;
+        try
+        {
+            body = new ChatRequest(
+                Model: model,
+                Messages: new[]
+                {
+                    new ChatMessage("system", request.SystemPrompt),
+                    new ChatMessage("user", request.UserPrompt),
+                },
+                Temperature: request.Temperature,
+                MaxTokens: Math.Min(request.MaxTokens, _options.MaxTokens));
+            _logger?.LogDebug("AI request construction completed for model {Model}", model);
+        }
+        catch (Exception ex)
+        {
+            LogDiagnosticException(ex, "request construction", model, "before-send");
+            throw;
+        }
+
+        _logger?.LogDebug("AI request payload prepared for model {Model}; temperature={Temperature} maxTokens={MaxTokens}",
+            model, body.Temperature, body.MaxTokens);
 
         var startedAt = DateTime.UtcNow;
         HttpResponseMessage response;
+        HttpRequestMessage? http = null;
+        var sendStarted = false;
         try
         {
-            using var http = new HttpRequestMessage(HttpMethod.Post, "chat/completions");
+            http = new HttpRequestMessage(HttpMethod.Post, "chat/completions");
+            _logger?.LogDebug("AI request object created for model {Model}", model);
+
+            _logger?.LogDebug("Serializing AI request for model {Model}", model);
             http.Content = JsonContent.Create(body);
+            _logger?.LogDebug("AI request serialization completed for model {Model}", model);
+
             // Per-request auth header: DefaultRequestHeaders on a pooled typed client is shared
             // across concurrent calls and must never be mutated.
             http.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            _logger?.LogInformation("Sending AI HTTP request for model {Model}", model);
+            sendStarted = true;
             response = await _http.SendAsync(http, timeoutCts.Token);
+            _logger?.LogInformation("AI HTTP response received for model {Model}: status={Status} contentType={ContentType} elapsedMs={ElapsedMs}",
+                model,
+                (int)response.StatusCode,
+                response.Content.Headers.ContentType?.MediaType ?? "<missing>",
+                (long)(DateTime.UtcNow - startedAt).TotalMilliseconds);
+        }
+        catch (FormatException ex)
+        {
+            LogDiagnosticException(ex, sendStarted ? "SendAsync" : "request serialization/setup", model,
+                sendStarted ? "send-started-no-response" : "before-send");
+            throw;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            _logger?.LogWarning("AI timeout during SendAsync for model {Model}; sendState={SendState}", model,
+                sendStarted ? "send-started-no-response" : "before-send");
             throw new AiProviderException("پاسخ سرویس هوش مصنوعی بیش از حد طول کشید.", isTransient: true);
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException ex)
         {
+            LogDiagnosticException(ex, "SendAsync", model, sendStarted ? "send-started-no-response" : "before-send");
             throw new AiProviderException("ارتباط با سرویس هوش مصنوعی برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true);
         }
+        catch (Exception ex)
+        {
+            LogDiagnosticException(ex, sendStarted ? "SendAsync" : "request serialization/setup", model,
+                sendStarted ? "send-started-no-response" : "before-send");
+            throw;
+        }
+        finally
+        {
+            http?.Dispose();
+        }
 
+        // Status and media type are safe metadata and are recorded for all responses,
+        // including authentication and rate-limit failures.
+        var responseContentType = response.Content.Headers.ContentType?.MediaType ?? "<missing>";
         if ((int)response.StatusCode == 401 || (int)response.StatusCode == 403)
+        {
+            _logger?.LogWarning("AI HTTP response rejected: status={Status} contentType={ContentType}", (int)response.StatusCode, responseContentType);
             throw new AiProviderException("احراز هویت سرویس هوش مصنوعی ناموفق بود.");
+        }
         if ((int)response.StatusCode == 429)
+        {
+            _logger?.LogWarning("AI HTTP response rate limited: status={Status} contentType={ContentType}", (int)response.StatusCode, responseContentType);
             throw new AiProviderException("تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true);
+        }
         if (!response.IsSuccessStatusCode)
         {
             _logger?.LogError(
-                "AI provider returned {Status} after {Ms} ms",
+                "AI provider returned {Status} contentType={ContentType} after {Ms} ms",
                 (int)response.StatusCode,
+                responseContentType,
                 (long)(DateTime.UtcNow - startedAt).TotalMilliseconds);
-            throw new AiProviderException("سرویس هوش مصنوعی در پاسخ‌دهی به مشکل خورد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            // Client errors (e.g. unsupported model/request) are deterministic; only
+            // server-side failures qualify for the configured fallback/retry path.
+            throw new AiProviderException(
+                "سرویس هوش مصنوعی در پاسخ‌دهی به مشکل خورد. لطفاً دوباره تلاش کنید.",
+                isTransient: (int)response.StatusCode >= 500);
         }
 
         ChatResponse? payload;
+        _logger?.LogDebug("Deserializing AI HTTP response for model {Model}", model);
         try
         {
             payload = await response.Content.ReadFromJsonAsync<ChatResponse>(cancellationToken: timeoutCts.Token);
+            _logger?.LogDebug("AI response deserialization completed for model {Model}", model);
         }
-        catch (System.Text.Json.JsonException)
+        catch (System.Text.Json.JsonException ex)
         {
+            LogDiagnosticException(ex, "response deserialization", model, "response-received");
             throw new AiProviderException("پاسخ سرویس هوش مصنوعی با ساختار مورد انتظار سازگار نبود.");
+        }
+        catch (Exception ex)
+        {
+            LogDiagnosticException(ex, "response deserialization", model, "response-received");
+            throw;
         }
 
         var content = payload?.Choices?.FirstOrDefault()?.Message?.Content;
@@ -160,6 +228,14 @@ public class OpenAiCompatibleProvider : IAIProvider
         return new AiResponse(content, usage is null
             ? null
             : new AiUsage(usage.PromptTokens ?? 0, usage.CompletionTokens ?? 0, usage.TotalTokens ?? 0));
+    }
+
+    private void LogDiagnosticException(Exception exception, string stage, string model, string sendState)
+    {
+        // Explicitly render exception details server-side. Never include request/response
+        // bodies, prompts, credentials, authorization headers, or user-provided content.
+        _logger?.LogError("AI diagnostic failure: stage={Stage} model={Model} sendState={SendState} exception={ExceptionDetails}",
+            stage, model, sendState, exception.ToString());
     }
 
     private sealed record ChatRequest(string Model, ChatMessage[] Messages, double Temperature, int MaxTokens);

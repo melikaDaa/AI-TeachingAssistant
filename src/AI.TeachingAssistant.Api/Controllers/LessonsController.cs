@@ -123,7 +123,27 @@ public class LessonsController : ControllerBase
         }
 
         try { await _jobs.EnqueueAsync(id, _lessons.CurrentTeacherId, sectionType.Value, key, ct); }
-        catch { await _usage.ReleaseReservationsAsync(key, ct); throw; }
+        catch
+        {
+            // The reservation was applied before enqueue; compensate even when the request
+            // token is cancelled, otherwise it can remain charged until lease reconciliation.
+            try { await _usage.ReleaseReservationsAsync(key, CancellationToken.None); } catch { }
+            // Restore only the state this request introduced. A concurrent request may have
+            // already moved the lesson forward, so reload before compensating.
+            try
+            {
+                var current = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: true, CancellationToken.None);
+                if (current?.PackageStatus == PackageStatus.Generating)
+                {
+                    current.PackageStatus = current.Package is not null && current.Package.CompletedSections.Length > 0
+                        ? PackageStatus.Ready : PackageStatus.Draft;
+                    current.LastError = "در ثبت درخواست تولید مشکلی پیش آمد. لطفاً دوباره تلاش کنید.";
+                    await _repository.UpdateAsync(current, CancellationToken.None);
+                }
+            }
+            catch { /* Preserve the enqueue exception; lease/restart recovery remains available. */ }
+            throw;
+        }
         return Accepted(new { status = "generating" });
     }
 

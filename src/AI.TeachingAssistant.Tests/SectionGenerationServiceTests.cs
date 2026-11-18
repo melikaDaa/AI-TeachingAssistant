@@ -39,6 +39,19 @@ internal sealed class FixedJsonProvider(string json) : IAIProvider
         => Task.FromResult(new AiResponse(json));
 }
 
+internal sealed class SequenceJsonProvider(params string[] responses) : IAIProvider
+{
+    private int _index;
+    public string Name => "sequence";
+    public int Calls => _index;
+    public Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var index = Interlocked.Increment(ref _index) - 1;
+        return Task.FromResult(new AiResponse(responses[Math.Min(index, responses.Length - 1)]));
+    }
+}
+
 public class SectionGenerationServiceTests
 {
     private static GenerationContext Context() => new(
@@ -67,10 +80,72 @@ public class SectionGenerationServiceTests
     [Fact]
     public async Task Garbage_Response_Becomes_Friendly_Error_After_Retries()
     {
-        var service = new SectionGenerationService(new GarbageProvider());
+        var provider = new SequenceJsonProvider("garbage", "still garbage");
+        var service = new SectionGenerationService(provider);
         var result = await service.GenerateQuizAsync(Context());
         Assert.False(result.Ok);
         Assert.False(string.IsNullOrWhiteSpace(result.Error));
+        Assert.Equal(2, provider.Calls);
+    }
+
+    [Fact]
+    public async Task Explicit_null_collection_is_retried_and_valid_response_is_accepted()
+    {
+        var validJson = await RawQuizJson();
+        var provider = new SequenceJsonProvider("""{"questions":null}""", validJson);
+        var result = await new SectionGenerationService(provider).GenerateQuizAsync(Context());
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(2, provider.Calls);
+        Assert.Equal(8, result.Value!.Questions.Count);
+    }
+
+    [Fact]
+    public async Task Explicit_null_element_is_retried_without_null_reference()
+    {
+        var validJson = await RawQuizJson();
+        var provider = new SequenceJsonProvider("""{"questions":[null]}""", validJson);
+        var result = await new SectionGenerationService(provider).GenerateQuizAsync(Context());
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(2, provider.Calls);
+    }
+
+    [Fact]
+    public async Task Invalid_response_on_all_attempts_fails_after_exactly_two_calls()
+    {
+        var provider = new SequenceJsonProvider("""{"questions":null}""", """{"questions":null}""");
+        var result = await new SectionGenerationService(provider).GenerateQuizAsync(Context());
+
+        Assert.False(result.Ok);
+        Assert.Equal(2, provider.Calls);
+        Assert.Contains("ناقص", result.Error);
+    }
+
+    [Fact]
+    public async Task Provider_transient_failure_is_retried_once()
+    {
+        var validJson = await RawQuizJson();
+        var provider = new TransientThenJsonProvider(validJson);
+        var result = await new SectionGenerationService(provider).GenerateQuizAsync(Context());
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(2, provider.Calls);
+    }
+
+    [Fact]
+    public async Task Cancellation_is_propagated_without_retry()
+    {
+        var provider = new CancelingProvider();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new SectionGenerationService(provider).GenerateQuizAsync(Context()));
+        Assert.Equal(1, provider.Calls);
+    }
+
+    private static async Task<string> RawQuizJson()
+    {
+        var context = Context();
+        var prompt = AI.TeachingAssistant.Application.Prompts.QuizPromptBuilder.BuildUserPrompt(context);
+        return (await new MockAIProvider().CompleteAsync(new AiRequest(AI.TeachingAssistant.Application.Prompts.QuizPromptBuilder.System, prompt))).Content;
     }
 
     [Fact]
@@ -109,5 +184,27 @@ public class SectionGenerationServiceTests
         var result = await service.GenerateActivityAsync(Context());
         Assert.False(result.Ok);
         Assert.Contains("زبان‌های دیگر", result.Error);
+    }
+}
+
+internal sealed class TransientThenJsonProvider(string json) : IAIProvider
+{
+    public string Name => "transient-then-valid";
+    public int Calls { get; private set; }
+    public Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+    {
+        if (++Calls == 1) throw new AiProviderException("temporary", isTransient: true);
+        return Task.FromResult(new AiResponse(json));
+    }
+}
+
+internal sealed class CancelingProvider : IAIProvider
+{
+    public string Name => "cancel";
+    public int Calls { get; private set; }
+    public Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        throw new OperationCanceledException(cancellationToken);
     }
 }

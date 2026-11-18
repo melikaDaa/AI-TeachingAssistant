@@ -33,17 +33,37 @@ public sealed class ErrorHandlingMiddleware
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unhandled exception on {Method} {Path}", context.Request.Method, context.Request.Path);
+            var correlationId = context.TraceIdentifier;
+            context.Response.Headers["X-Correlation-ID"] = correlationId;
+            // Do not pass the Exception object to ILogger: its Message/InnerException can contain
+            // request data or credentials. Keep the type and stack for server-side diagnosis.
+            _logger.LogError(
+                "Unhandled request exception. CorrelationId={CorrelationId} Method={Method} Route={Route} ExceptionType={ExceptionType} SafeMessage={SafeMessage} StackTrace={StackTrace}",
+                correlationId,
+                context.Request.Method,
+                context.GetEndpoint()?.DisplayName ?? "unmatched-endpoint",
+                ex.GetType().FullName,
+                SafeExceptionMessage(ex),
+                ex.StackTrace);
             await WriteError(context, StatusCodes.Status500InternalServerError,
-                "خطای غیرمنتظره‌ای پیش آمد. لطفاً دوباره تلاش کنید.");
+                "خطای غیرمنتظره‌ای پیش آمد. لطفاً دوباره تلاش کنید.", correlationId);
         }
     }
 
-    private static async Task WriteError(HttpContext context, int statusCode, string message)
+    private static string SafeExceptionMessage(Exception exception) => exception switch
+    {
+        OperationCanceledException => "Operation was canceled or timed out.",
+        System.Text.Json.JsonException => "JSON processing failed.",
+        Microsoft.EntityFrameworkCore.DbUpdateException => "Database update failed.",
+        Microsoft.Data.Sqlite.SqliteException => "SQLite operation failed.",
+        _ => "Unexpected exception; details are restricted."
+    };
+
+    private static async Task WriteError(HttpContext context, int statusCode, string message, string? correlationId = null)
     {
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";
-        var payload = JsonSerializer.Serialize(new { error = message });
+        var payload = JsonSerializer.Serialize(new { error = message, correlationId });
         await context.Response.WriteAsync(payload);
     }
 }

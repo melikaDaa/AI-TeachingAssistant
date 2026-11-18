@@ -32,7 +32,7 @@ The application reads these environment variables (exact names are significant):
 
 - `AI_PROVIDER=xkiro` to select the OpenAI-compatible real text provider (`openai` is also supported).
 - `AI_API_KEY` or `XKIRO_API_KEY` for the text-provider secret. Keep it only in Liara's secret/environment settings.
-- Optional text settings: `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL`.
+- Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `stealth/big-pickle`), `AI_FALLBACK_MODEL` (appsettings default: `mistralai/mistral-large-2512`). Environment variables override appsettings. Set `AI_PROVIDER=xkiro` and configure `AI_API_KEY` (or `XKIRO_API_KEY`) to use the real xKiro provider; otherwise the application uses the mock provider. Confirm model availability and account access in the current xKiro catalog.
 - Optional image generation: `AI_IMAGE_PROVIDER=xkiro`, `AI_IMAGE_API_KEY` (falls back to the text key), `AI_IMAGE_BASE_URL`, `AI_IMAGE_MODEL`, `AI_IMAGE_SIZE`, and `AI_IMAGE_STORAGE_ROOT`.
 - Database: `ConnectionStrings__Default`.
 
