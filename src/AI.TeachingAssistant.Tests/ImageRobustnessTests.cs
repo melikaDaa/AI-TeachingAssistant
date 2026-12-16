@@ -41,6 +41,8 @@ public sealed class ImageRobustnessTests
         services.AddScoped<LessonService>();
         services.AddScoped<PackageSectionService>();
         services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
         services.AddSingleton<ILessonRepository, LessonRepository>();
         services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
         services.AddSingleton<ITeacherRepository, TeacherRepository>();
@@ -80,6 +82,67 @@ public sealed class ImageRobustnessTests
         var images = lesson.Package.MediaPrompts.Where(m => m.Kind == MediaPromptKind.Image).ToList();
         Assert.NotEmpty(images);
         Assert.All(images, m => Assert.True(string.IsNullOrWhiteSpace(m.ImageModel!.ImageUrl)));
+        var usageRows = await db.UsageEvents.Where(x => x.Operation == "image").ToListAsync();
+        Assert.Empty(usageRows); // direct coordinator call has no image reservations to finalize
+    }
+
+    [Fact]
+    public async Task Admitted_image_failures_are_persisted_as_unknown_without_image_count()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        var services = new ServiceCollection();
+        services.AddScoped<ICurrentTeacher, TestCurrentTeacher>();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite(connection));
+        services.AddSingleton<IAIProvider, MockAIProvider>();
+        services.AddSingleton<IImageProvider>(new FailingImageProvider());
+        services.AddSingleton<IImageStore>(new InMemoryImageStore());
+        services.AddScoped<SectionGenerationService>();
+        services.AddScoped<LessonService>();
+        services.AddScoped<PackageSectionService>();
+        services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
+        services.AddSingleton<ILessonRepository, LessonRepository>();
+        services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
+        services.AddSingleton<ITeacherRepository, TeacherRepository>();
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        using var provider = services.BuildServiceProvider();
+        var db = provider.GetRequiredService<AppDbContext>();
+        db.Database.EnsureCreated();
+        db.Teachers.Add(new Teacher { FullName = "معلم", Level = "x", Grade = "1", Subjects = "علوم", TeachingStyle = "تعاملی" });
+        await db.SaveChangesAsync();
+        var teacherId = await db.Teachers.Select(x => x.Id).SingleAsync();
+        var created = await provider.GetRequiredService<LessonService>().CreateAsync(new CreateLessonRequest
+        {
+            Title = "سلول", Subject = "علوم", Grade = "هفتم", Topic = "سلول", DurationMinutes = 45,
+            StudentLevel = "متوسط", RequestedSections = new List<int> { ContentTypes.ImagePrompt }
+        });
+        var usage = provider.GetRequiredService<IUsageService>();
+        var key = "failed-image-job";
+        Assert.True(await usage.AdmitAsync(teacherId, ["image-prompt", "image"], key, imageReservations: 3));
+        var coordinator = provider.GetRequiredService<GenerationCoordinator>();
+        coordinator.UsageRequestKey = key;
+        Assert.True((await coordinator.GenerateSectionAsync(created.Id, ContentTypes.ImagePrompt)).Ok);
+        var rows = await db.UsageEvents.Where(x => x.Operation == "image").ToListAsync();
+        Assert.NotEmpty(rows);
+        Assert.All(rows, row =>
+        {
+            Assert.Equal("Unknown", row.ImageCostStatus);
+            Assert.Null(row.ImageCostMicros);
+            if (row.IsReservation)
+            {
+                Assert.False(row.Succeeded);
+                Assert.Equal(0, row.ImageCount);
+                Assert.Equal(1, row.Units);
+            }
+            else
+            {
+                Assert.False(row.Succeeded);
+                Assert.Equal(0, row.ImageCount);
+                Assert.Equal(0, row.Units);
+            }
+        });
     }
 
     [Fact]

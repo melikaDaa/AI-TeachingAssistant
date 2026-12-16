@@ -15,6 +15,9 @@ public class MockAIProvider : IAIProvider
 
     public string Name => "Mock (آفلاین)";
 
+    /// <summary>Stable id persisted with usage records; the mock is a real, distinct provider.</summary>
+    public string ProviderId => "mock";
+
     public Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -22,7 +25,15 @@ public class MockAIProvider : IAIProvider
         // from the one produced by the previous call (spec §20).
         var variant = Interlocked.Increment(ref _callIndex);
         var json = MockContentFactory.Build(request.SystemPrompt, request.UserPrompt, variant);
-        return Task.FromResult(new AiResponse(json));
+        // No Usage on purpose: the offline mock performs no token accounting and inventing
+        // numbers would corrupt cost/reporting. Identity and requested budget are real.
+        return Task.FromResult(new AiResponse(
+            json,
+            Usage: null,
+            Provider: ProviderId,
+            Model: "mock-offline",
+            FinishReason: null,
+            RequestedMaxTokens: request.MaxTokens));
     }
 }
 

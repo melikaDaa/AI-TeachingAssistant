@@ -14,20 +14,35 @@ namespace AI.TeachingAssistant.Application.Services;
 /// </summary>
 public class SectionGenerationService
 {
-    public event Action<AiUsage>? UsageReported;
+    /// <summary>
+    /// Raised once per section with the aggregated, provider-reported consumption of every
+    /// attempt. The coordinator persists it; there is no second accounting path.
+    /// </summary>
+    public event Action<AiCallMetrics>? MetricsReported;
     private const int MaxAttempts = 2;
+
+    /// <summary>Appended when the gateway stopped on the token budget instead of completing the answer.</summary>
+    private const string TruncationHint =
+        "\n\nتوجه: پاسخ قبلی‌ات به‌خاطر سقف اندازه‌ی خروجی ناقص ماند. این‌بار همان محتوا را فشرده‌تر و کوتاه‌تر بنویس تا کامل در یک پاسخ بگنجد.";
 
     /// <summary>Appended once when a regeneration came back as a near-duplicate (PART 5).</summary>
     private const string DiversityHint = "\n\nتوجه ویژه: پاسخ قبلی‌ات تقریباً همان نسخه‌ی پیشین بود. این‌بار رویکرد را کاملاً عوض کن (مثلاً به‌جای کار گروهی، حل مسئله یا آزمایش یا بازی)؛ هیچ جمله‌ای را از نسخه‌ی پیشین تکرار نکن.";
 
     private readonly IAIProvider _ai;
     private readonly ILogger<SectionGenerationService>? _logger;
+    private readonly UsageOptions _options;
 
-    public SectionGenerationService(IAIProvider ai, ILogger<SectionGenerationService>? logger = null)
+    public SectionGenerationService(IAIProvider ai, ILogger<SectionGenerationService>? logger = null, UsageOptions? options = null)
     {
         _ai = ai;
         _logger = logger;
+        _options = options ?? new UsageOptions();
     }
+
+    /// <summary>Resolved, configuration-based cap for one section. Regenerations use their own
+    /// policy when configured, otherwise the section's normal budget.</summary>
+    private (int Output, int Input) Caps(string sectionKey, bool regenerate) =>
+        (_options.OutputTokensFor(sectionKey, regenerate), _options.InputTokensFor(sectionKey, regenerate));
 
     public async Task<Result<LessonPlanModel>> GenerateLessonPlanAsync(GenerationContext ctx, CancellationToken ct = default)
     {
@@ -35,6 +50,7 @@ public class SectionGenerationService
             LessonPlanPromptBuilder.System,
             LessonPlanPromptBuilder.BuildUserPrompt(ctx),
             LessonPlanPromptBuilder.Temperature,
+            "lesson-plan", ctx.Regeneration is not null,
             ai => ai.LearningObjectives is null || ai.RequiredMaterials is null || ai.Segments is null || ai.Segments.Any(s => s is null) ? null! : new LessonPlanModel
             {
                 LearningObjectives = ai.LearningObjectives,
@@ -60,6 +76,7 @@ public class SectionGenerationService
             EducationalContentPromptBuilder.System,
             EducationalContentPromptBuilder.BuildUserPrompt(ctx),
             EducationalContentPromptBuilder.Temperature,
+            "content", ctx.Regeneration is not null,
             ai => ai.KeyConcepts is null || ai.Examples is null || ai.CommonMisconceptions is null ? null! : new EducationalContentModel
             {
                 SimpleExplanation = ai.SimpleExplanation,
@@ -81,6 +98,7 @@ public class SectionGenerationService
             ActivityPromptBuilder.System,
             ActivityPromptBuilder.BuildUserPrompt(ctx),
             ActivityPromptBuilder.Temperature,
+            "activity", ctx.Regeneration is not null,
             ai => ai.Materials is null || ai.Instructions is null ? null! : new ActivityModel
             {
                 Title = ai.Title,
@@ -103,6 +121,7 @@ public class SectionGenerationService
             QuizPromptBuilder.System,
             QuizPromptBuilder.BuildUserPrompt(ctx),
             QuizPromptBuilder.Temperature,
+            "quiz", ctx.Regeneration is not null,
             ai => ai.Questions is null || ai.Questions.Any(q => q is null) ? null! : new QuizModel
             {
                 Questions = ai.Questions.Select(q => new QuestionModel
@@ -126,6 +145,7 @@ public class SectionGenerationService
             ImagePromptBuilder.System,
             ImagePromptBuilder.BuildUserPrompt(ctx),
             ImagePromptBuilder.Temperature,
+            "image-prompt", ctx.Regeneration is not null,
             ai => ai.Prompts is null || ai.Prompts.Any(p => p is null) ? null! : ai.Prompts.Select(p => new ImagePromptModel
             {
                 Subject = p.Subject,
@@ -148,6 +168,7 @@ public class SectionGenerationService
             VideoPromptBuilder.System,
             VideoPromptBuilder.BuildUserPrompt(ctx),
             VideoPromptBuilder.Temperature,
+            "video-prompt", ctx.Regeneration is not null,
             ai => new VideoPromptModel
             {
                 SceneDescription = ai.SceneDescription,
@@ -170,73 +191,105 @@ public class SectionGenerationService
         string systemPrompt,
         string userPrompt,
         double temperature,
+        string sectionKey,
+        bool regenerate,
         Func<TAi, TDomain> map,
         Func<TDomain, string?> validate,
         string? previousText = null,
         CancellationToken ct = default)
     {
         string? lastError = null;
+        var (maxTokens, maxInputTokens) = Caps(sectionKey, regenerate);
         var section = SectionName<TDomain>();
         var duplicateRetry = false;
-        var promptTokens = 0;
-        var completionTokens = 0;
-        var totalTokens = 0;
-        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        var truncatedRetry = false;
+        var metrics = new AiCallMetrics();
+        try
         {
-            ct.ThrowIfCancellationRequested();
+            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
 
-            // Second attempt gets an explicit retry hint — real xKiro runs repeated the same
-            // flawed answer verbatim (314 ms cached-style responses), so a plain re-ask is useless.
-            // A near-duplicate regeneration additionally gets the stronger diversity hint (PART 5).
-            var attemptPrompt = attempt == 1
-                ? userPrompt
-                : userPrompt + RetryHint + (duplicateRetry ? DiversityHint : "");
+                // Second attempt gets an explicit retry hint — real xKiro runs repeated the same
+                // flawed answer verbatim (314 ms cached-style responses), so a plain re-ask is useless.
+                // A near-duplicate regeneration additionally gets the stronger diversity hint (PART 5);
+                // a truncated answer gets the brevity hint so it can fit the section's budget.
+                var attemptPrompt = attempt == 1
+                    ? userPrompt
+                    : userPrompt + RetryHint + (duplicateRetry ? DiversityHint : "") + (truncatedRetry ? TruncationHint : "");
 
-            AiResponse response;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            _logger?.LogDebug("Starting AI section {Section} attempt {Attempt}", section, attempt);
-            try
-            {
-                response = await _ai.CompleteAsync(new AiRequest(systemPrompt, attemptPrompt, Temperature: temperature), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (AiProviderException ex) when (ex.IsTransient && attempt < MaxAttempts)
-            {
-                // Transient provider failures (timeout, network, 429, 5xx) get one more try;
-                // the first xKiro E2E lost the whole plan section to a single 110 s hang.
-                _logger?.LogWarning(ex, "Transient AI failure after {DurationMs} ms via {Provider} for {Section} — retrying", sw.ElapsedMilliseconds, _ai.Name, section);
-                lastError = IsTeacherSafe(ex.Message) ? ex.Message : "در تولید محتوا مشکلی پیش آمد.";
-                continue;
-            }
-            catch (AiProviderException ex)
-            {
-                // Only pass through provider messages that were written FOR the teacher
-                // (Persian). English internals like "boom" must never reach the UI (§20).
-                _logger?.LogWarning(ex, "AI generation failed after {DurationMs} ms via {Provider} for {Section}", sw.ElapsedMilliseconds, _ai.Name, section);
-                return Result<TDomain>.Failure(IsTeacherSafe(ex.Message)
-                    ? ex.Message
-                    : "در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
-            }
-            catch (Exception ex)
-            {
-                // Log only safe diagnostic metadata; never include prompt or provider response bodies.
-                _logger?.LogWarning(ex, "AI generation failed after {DurationMs} ms via {Provider} for {Section}; exceptionType={ExceptionType}",
-                    sw.ElapsedMilliseconds, _ai.Name, section, ex.GetType().Name);
-                return Result<TDomain>.Failure("در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
-            }
+                AiResponse response;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                _logger?.LogDebug("Starting AI section {Section} attempt {Attempt}", section, attempt);
+                try
+                {
+                    response = await _ai.CompleteAsync(new AiRequest(systemPrompt,
+                        ApplyInputCap(attemptPrompt, maxInputTokens), maxTokens, temperature, maxInputTokens), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (AiProviderException ex) when (ex.IsTransient && attempt < MaxAttempts)
+                {
+                    // Transient provider failures (timeout, network, 429, 5xx) get one more try;
+                    // the first xKiro E2E lost the whole plan section to a single 110 s hang.
+                    _logger?.LogWarning(ex, "Transient AI failure after {DurationMs} ms via {Provider} for {Section} — retrying", sw.ElapsedMilliseconds, _ai.Name, section);
+                    lastError = IsTeacherSafe(ex.Message) ? ex.Message : "در تولید محتوا مشکلی پیش آمد.";
+                    continue;
+                }
+                catch (AiProviderException ex)
+                {
+                    // Only pass through provider messages that were written FOR the teacher
+                    // (Persian). English internals like "boom" must never reach the UI (§20).
+                    _logger?.LogWarning(ex, "AI generation failed after {DurationMs} ms via {Provider} for {Section}", sw.ElapsedMilliseconds, _ai.Name, section);
+                    return Result<TDomain>.Failure(IsTeacherSafe(ex.Message)
+                        ? ex.Message
+                        : "در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
+                }
+                catch (Exception ex)
+                {
+                    // Log only safe diagnostic metadata; never include prompt or provider response bodies.
+                    _logger?.LogWarning(ex, "AI generation failed after {DurationMs} ms via {Provider} for {Section}; exceptionType={ExceptionType}",
+                        sw.ElapsedMilliseconds, _ai.Name, section, ex.GetType().Name);
+                    return Result<TDomain>.Failure("در تولید محتوا مشکلی پیش آمد. لطفاً دوباره تلاش کنید.");
+                }
 
-            _logger?.LogInformation("AI call succeeded in {DurationMs} ms via {Provider} for {Section} (attempt {Attempt})", sw.ElapsedMilliseconds, _ai.Name, section, attempt);
-            if (response.Usage is not null)
-            {
-                UsageReported?.Invoke(response.Usage);
-                // Phase 2: accumulate real provider-reported usage across attempts.
-                promptTokens += response.Usage.PromptTokens;
-                completionTokens += response.Usage.CompletionTokens;
-                totalTokens += response.Usage.TotalTokens;
-            }
+                _logger?.LogInformation("AI call succeeded in {DurationMs} ms via {Provider} for {Section} (attempt {Attempt})", sw.ElapsedMilliseconds, _ai.Name, section, attempt);
+
+                // Aggregate real provider-reported consumption across attempts. Nothing is
+                // invented: a provider that omits usage simply contributes zeroes.
+                metrics = new AiCallMetrics(
+                    PromptTokens: metrics.PromptTokens + (response.Usage?.PromptTokens ?? 0),
+                    CompletionTokens: metrics.CompletionTokens + (response.Usage?.CompletionTokens ?? 0),
+                    TotalTokens: metrics.TotalTokens + (response.Usage?.TotalTokens ?? 0),
+                    Attempts: metrics.Attempts + 1,
+                    DurationMs: metrics.DurationMs + sw.ElapsedMilliseconds,
+                    Provider: metrics.Provider ?? response.Provider,
+                    Model: metrics.Model ?? response.Model,
+                    FinishReason: response.FinishReason ?? metrics.FinishReason,
+                    RequestedMaxTokens: response.RequestedMaxTokens > 0 ? response.RequestedMaxTokens : maxTokens,
+                    Truncated: metrics.Truncated || AiCallMetrics.IsTruncatedFinishReason(response.FinishReason))
+                {
+                    RequestedMaxInputTokens = maxInputTokens,
+                    // Keep each attempt's actual model so a retry/failover with a different
+                    // model is priced with its own rate instead of one shared rate.
+                    ModelUsage = metrics.ModelUsage.Append(new AiModelUsage(
+                        response.Provider, response.Model,
+                        response.Usage?.PromptTokens ?? 0,
+                        response.Usage?.CompletionTokens ?? 0,
+                        response.Usage?.TotalTokens ?? 0)).ToArray(),
+                };
+
+                // The gateway stopped on its token budget, so the answer is incomplete. One bounded
+                // retry asks for a terser answer instead of silently storing truncated content.
+                if (AiCallMetrics.IsTruncatedFinishReason(response.FinishReason) && attempt < MaxAttempts)
+                {
+                    truncatedRetry = true;
+                    lastError = "پاسخ به سقف اندازه‌ی خروجی رسید؛ تلاش مجدد با خروجی فشرده‌تر انجام شد.";
+                    _logger?.LogWarning("AI section {Section} was truncated by the output token budget (attempt {Attempt})", section, attempt);
+                    continue;
+                }
 
             if (string.IsNullOrWhiteSpace(response.Content))
             {
@@ -304,12 +357,30 @@ public class SectionGenerationService
                 _logger?.LogInformation("Accepting near-duplicate {Section} on final attempt to avoid failing the request", section);
             }
 
-            LogSectionUsage(section, attempt, promptTokens, completionTokens, totalTokens);
             return Result<TDomain>.Success(model);
-        }
+            }
 
-        LogSectionUsage(section, MaxAttempts, promptTokens, completionTokens, totalTokens);
-        return Result<TDomain>.Failure(lastError ?? "در تولید محتوا مشکلی پیش آمد.");
+            return Result<TDomain>.Failure(lastError ?? "در تولید محتوا مشکلی پیش آمد.");
+        }
+        finally
+        {
+            // Report exactly once, including when every attempt failed: a failed generation
+            // still spent provider tokens and that consumption must not disappear.
+            if (metrics.Attempts > 0) MetricsReported?.Invoke(metrics);
+        }
+    }
+
+    /// <summary>
+    /// Applies the configured input-token ceiling before the transport call. The gateway has no
+    /// input-budget parameter, so the composed prompt itself is trimmed using a conservative
+    /// 4-characters-per-token estimate; the configured value is still carried in AiRequest and
+    /// persisted as RequestedMaxInputTokens.
+    /// </summary>
+    private static string ApplyInputCap(string prompt, int maxInputTokens)
+    {
+        if (maxInputTokens <= 0) return prompt;
+        var limit = maxInputTokens * 4;
+        return prompt.Length <= limit ? prompt : prompt[..limit] + "\n\n(متن ورودی بر اساس سقف تنظیم‌شده کوتاه شد.)";
     }
 
     /// <summary>
@@ -367,19 +438,6 @@ public class SectionGenerationService
             }
         }
         return "(English finalPrompt or unlisted field)";
-    }
-
-    /// <summary>
-    /// One lightweight per-section usage line (Phase 2). Sums real provider-reported tokens
-    /// across attempts; silent for providers that report no usage (the offline mock), so no
-    /// fabricated numbers ever appear in logs.
-    /// </summary>
-    private void LogSectionUsage(string section, int attempts, int promptTokens, int completionTokens, int totalTokens)
-    {
-        if (totalTokens <= 0) return;
-        _logger?.LogInformation(
-            "Token usage for {Section}: attempts={Attempts} promptTokens={Prompt} completionTokens={Completion} totalTokens={Total}",
-            section, attempts, promptTokens, completionTokens, totalTokens);
     }
 
     /// <summary>Appended to the second attempt so the model sees what to fix (Persian-only; stays out of any output).</summary>

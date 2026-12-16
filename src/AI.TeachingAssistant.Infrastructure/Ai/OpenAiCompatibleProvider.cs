@@ -15,7 +15,7 @@ public sealed class OpenAiCompatibleOptions
 
     public string ApiKey { get; set; } = string.Empty;
     public string BaseUrl { get; set; } = "https://api.xkiro.com/v1";
-    public string Model { get; set; } = "stealth/big-pickle";  // vendor/model — must exist in the gateway catalog
+    public string Model { get; set; } = "z-ai/glm-5.3-flash-free";  // vendor/model — must exist in the gateway catalog
 
     /// <summary>
     /// Phase 3 controlled failover: used ONLY when the primary model fails with a transient
@@ -26,6 +26,12 @@ public sealed class OpenAiCompatibleOptions
 
     public int TimeoutSeconds { get; set; } = 110;               // xKiro blocks requests at ~95s; keep headroom above it
     public int MaxTokens { get; set; } = 3000;
+
+    /// <summary>
+    /// Stable identifier persisted with usage records so cost can later be attributed to the
+    /// real gateway ("xkiro", "openai", ...), independent of display names and model ids.
+    /// </summary>
+    public string ProviderId { get; set; } = "openai-compatible";
 }
 
 /// <summary>
@@ -47,6 +53,8 @@ public class OpenAiCompatibleProvider : IAIProvider
     }
 
     public string Name => $"OpenAI-compatible ({_options.Model})";
+
+    public string ProviderId => _options.ProviderId;
 
     public async Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
@@ -212,8 +220,8 @@ public class OpenAiCompatibleProvider : IAIProvider
         if (string.IsNullOrWhiteSpace(content))
             throw new AiProviderException("پاسخ سرویس هوش مصنوعی با ساختار مورد انتظار سازگار نبود.");
 
-        // Token accounting (Phase 2): OpenAI-compatible gateways report per-call usage.
-        // Logged only — never fabricated when the gateway omits the field.
+        // Token accounting: OpenAI-compatible gateways report per-call usage. Logged and
+        // returned to the caller, never fabricated when the gateway omits the field.
         var usage = payload?.Usage;
         if (usage is not null)
             _logger?.LogInformation(
@@ -225,10 +233,25 @@ public class OpenAiCompatibleProvider : IAIProvider
                 "AI response in {Ms} ms: token usage not reported by provider",
                 (long)(DateTime.UtcNow - startedAt).TotalMilliseconds);
 
-        return new AiResponse(content, usage is null
-            ? null
-            : new AiUsage(usage.PromptTokens ?? 0, usage.CompletionTokens ?? 0, usage.TotalTokens ?? 0));
+        var finishReason = payload?.Choices?.FirstOrDefault()?.FinishReason;
+        if (IsTruncated(finishReason))
+            _logger?.LogWarning(
+                "AI response for model {Model} was truncated by the token budget (finish_reason={Reason}); requested max_tokens={Max}, completionTokens={Completion}",
+                model, finishReason, body.MaxTokens, usage?.CompletionTokens ?? 0);
+
+        // The gateway echoes the model it actually served, which may differ from the configured
+        // one after a failover; persist that truth rather than the requested value.
+        return new AiResponse(
+            content,
+            usage is null ? null : new AiUsage(usage.PromptTokens ?? 0, usage.CompletionTokens ?? 0, usage.TotalTokens ?? 0),
+            Provider: ProviderId,
+            Model: string.IsNullOrWhiteSpace(payload?.Model) ? model : payload!.Model,
+            FinishReason: finishReason,
+            RequestedMaxTokens: body.MaxTokens);
     }
+
+    /// <summary>True when the gateway stopped because it hit the token budget, not because the answer was complete.</summary>
+    internal static bool IsTruncated(string? finishReason) => AiCallMetrics.IsTruncatedFinishReason(finishReason);
 
     private void LogDiagnosticException(Exception exception, string stage, string model, string sendState)
     {
@@ -243,6 +266,9 @@ public class OpenAiCompatibleProvider : IAIProvider
 
     private sealed class ChatResponse
     {
+        [JsonPropertyName("model")]
+        public string? Model { get; set; }
+
         [JsonPropertyName("choices")]
         public List<ChatChoice>? Choices { get; set; }
 
@@ -254,6 +280,9 @@ public class OpenAiCompatibleProvider : IAIProvider
     {
         [JsonPropertyName("message")]
         public ChatMessage? Message { get; set; }
+
+        [JsonPropertyName("finish_reason")]
+        public string? FinishReason { get; set; }
     }
 
     private sealed class ChatUsage

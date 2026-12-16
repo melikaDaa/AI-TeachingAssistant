@@ -15,7 +15,7 @@ namespace AI.TeachingAssistant.Infrastructure.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "9.0.21");
+            modelBuilder.HasAnnotation("ProductVersion", "9.0.23");
 
             modelBuilder.Entity("AI.TeachingAssistant.Domain.Entities.ClassroomActivity", b =>
                 {
@@ -442,6 +442,9 @@ namespace AI.TeachingAssistant.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("CompletionTokens")
                         .HasColumnType("INTEGER");
 
@@ -453,10 +456,53 @@ namespace AI.TeachingAssistant.Infrastructure.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("DurationMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("FinishReason")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("GenerationJobId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ImageCostMicros")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ImageCostStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Unknown");
+
                     b.Property<int>("ImageCount")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("ImageGeneratedCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0);
+
+                    b.Property<int>("ImageRequestedCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0);
+
+                    b.Property<int>("ImageStorageFailedCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0);
+
+                    b.Property<int>("ImageStoredCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0);
+
                     b.Property<bool>("IsRateLimitedRequest")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsRegeneration")
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsReservation")
@@ -465,8 +511,14 @@ namespace AI.TeachingAssistant.Infrastructure.Migrations
                     b.Property<DateTime?>("LeaseExpiresAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("LessonId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Model")
                         .HasMaxLength(120)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModelUsageJson")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Operation")
@@ -496,16 +548,39 @@ namespace AI.TeachingAssistant.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("RequestedMaxInputTokens")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RequestedMaxTokens")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("ReservedBudgetMicros")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReservedCompletionTokens")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReservedPromptTokens")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReservedTotalTokens")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("Succeeded")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("TeacherId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("TotalTokens")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Units")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("LessonId");
 
                     b.HasIndex("RequestKey")
                         .IsUnique();

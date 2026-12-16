@@ -31,8 +31,9 @@ public class GenerationCoordinator
     public Func<CancellationToken, Task<bool>>? CanCommit { get; set; }
     public Func<CancellationToken, Task>? RequireOwnership { get; set; }
     public Func<CancellationToken, Task<bool>>? IsCurrentOwner { get; set; }
-    private int _promptTokens;
-    private int _completionTokens;
+    private AiCallMetrics _metrics = new();
+    private bool _deferRegenerationAccounting;
+    private readonly List<(AiCallMetrics Metrics, bool Succeeded)> _deferredRegenerationMetrics = [];
 
     public GenerationCoordinator(
         SectionGenerationService sections,
@@ -71,6 +72,9 @@ public class GenerationCoordinator
             return Result<TeachingPackage>.Failure("ابتدا پروفایل معلم را تکمیل کنید.");
 
         var package = lesson.Package ?? await CreatePackageAsync(lesson, ct);
+        var usageOperation = UsageOperation(sectionType);
+        var isRegeneration = IsExistingSection(package, sectionType);
+        if (isRegeneration) usageOperation = "regenerate";
 
         // Observable regeneration (PART 18): the lesson must read as Generating before the
         // AI call starts, so pollers never mistake a regenerate for an instant no-op. The
@@ -88,14 +92,24 @@ public class GenerationCoordinator
             BuildSharedContext(package, sectionType),
             BuildRegeneration(package, sectionType));
 
-        _promptTokens = 0;
-        _completionTokens = 0;
-        void OnUsage(AiUsage usage) { _promptTokens += usage.PromptTokens; _completionTokens += usage.CompletionTokens; }
-        _sections.UsageReported += OnUsage;
+        _metrics = new AiCallMetrics();
+        _sections.MetricsReported += OnMetrics;
+        void OnMetrics(AiCallMetrics metrics) => _metrics = metrics;
+        // Usage records are attributable to the lesson and (for background runs) the durable job.
+        AiCallMetrics ScopedMetrics() => _metrics with
+        {
+            LessonId = lessonId,
+            GenerationJobId = JobId > 0 ? JobId : null,
+            Operation = UsageOperation(sectionType),
+        };
+        var sectionUsageKey = UsageRequestKey + ":" + usageOperation;
+        if (_deferRegenerationAccounting && usageOperation == "regenerate")
+            sectionUsageKey = UsageRequestKey + ":regenerate";
         if (Heartbeat is not null && !await Heartbeat(ct))
             return Result<TeachingPackage>.Failure("مالکیت این عملیات تغییر کرده است؛ نتیجه ذخیره نشد.");
 
-        Result<bool> sectionResult;
+        var sectionResult = Result<bool>.Failure("تولید درس لغو شد.");
+        var imageOutcomes = ImageOutcomeCounts.Empty;
         try
         {
             sectionResult = sectionType switch
@@ -132,7 +146,7 @@ public class GenerationCoordinator
                 {
                     var r = await _sections.GenerateImagePromptsAsync(ctx, ct);
                     if (!r.Ok) return Result<string?>.Failure(r.Error!);
-                    await RenderImagesAsync(r.Value!, ct);
+                    imageOutcomes = await RenderImagesAsync(r.Value!, lesson.Id, ct);
                     p.MediaPrompts.RemoveAll(m => m.Kind == MediaPromptKind.Image);
                     var i = 1;
                     foreach (var img in r.Value!)
@@ -171,7 +185,8 @@ public class GenerationCoordinator
         }
         catch (OperationCanceledException)
         {
-            _sections.UsageReported -= OnUsage;
+            // Keep the default failure result so the finally block still records whatever the
+            // provider already consumed before the cancellation arrived.
             throw;
         }
         catch (Exception ex)
@@ -181,16 +196,33 @@ public class GenerationCoordinator
             _logger.LogError(ex, "Unexpected error while generating section {Section} for lesson {LessonId}", sectionType, lessonId);
             sectionResult = Result<bool>.Failure("خطای غیرمنتظره در تولید این بخش رخ داد. لطفاً دوباره تلاش کنید.");
         }
-        finally { _sections.UsageReported -= OnUsage; }
+        finally
+        {
+            _sections.MetricsReported -= OnMetrics;
+            // High-1: capture provider metrics on EVERY exit path — including cancellation and
+            // unexpected exceptions — so the aggregate reservation never loses real consumption.
+            if (_deferRegenerationAccounting && usageOperation == "regenerate")
+                _deferredRegenerationMetrics.Add((ScopedMetrics(), sectionResult.Ok));
+        }
 
         if (Heartbeat is not null && !await Heartbeat(ct))
             return Result<TeachingPackage>.Failure("مهلت مالکیت عملیات پایان یافت؛ نتیجه ذخیره نشد.");
 
         if (RequireOwnership is not null) await RequireOwnership(ct);
 
-        if (!sectionResult.Ok)
-        {
-            if (_usage is not null) await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, UsageOperation(sectionType), UsageRequestKey + ":" + UsageOperation(sectionType), false, ct: ct);
+            if (!sectionResult.Ok)
+            {
+                if (sectionType == ContentTypes.ImagePrompt && imageOutcomes.Generated > 0 && _usage is not null
+                    && !(_deferRegenerationAccounting && usageOperation == "regenerate"))
+                    await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, usageOperation, sectionUsageKey, false,
+                        metrics: ScopedMetrics(), ct: ct, imageCount: imageOutcomes.Generated,
+                        imageRequestedCount: imageOutcomes.Requested, imageGeneratedCount: imageOutcomes.Generated,
+                        imageStoredCount: imageOutcomes.Stored, imageStorageFailedCount: imageOutcomes.StorageFailed);
+            // A failed section still consumed provider tokens on its attempts; record that
+            // consumption instead of deleting the reservation, so cost is never invisible.
+            if (!(_deferRegenerationAccounting && usageOperation == "regenerate") && _usage is not null)
+                await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, usageOperation,
+                    sectionUsageKey, false, metrics: ScopedMetrics(), ct: ct);
             lesson.LastError = sectionResult.Error;
             if (isSingleSectionJob)
             {
@@ -209,8 +241,14 @@ public class GenerationCoordinator
 
         if (RequireOwnership is not null) await RequireOwnership(ct);
         lesson.LastError = null;
-        if (_usage is not null) await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, UsageOperation(sectionType), UsageRequestKey + ":" + UsageOperation(sectionType), true,
-            sectionType == ContentTypes.ImagePrompt ? 0 : 1, _promptTokens, _completionTokens, ct);
+        if (!(_deferRegenerationAccounting && usageOperation == "regenerate") && _usage is not null)
+                await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, usageOperation,
+                    sectionUsageKey, true, metrics: ScopedMetrics(), ct: ct,
+                imageCount: sectionType == ContentTypes.ImagePrompt ? imageOutcomes.Generated : 0,
+                imageRequestedCount: sectionType == ContentTypes.ImagePrompt ? imageOutcomes.Requested : null,
+                imageGeneratedCount: sectionType == ContentTypes.ImagePrompt ? imageOutcomes.Generated : null,
+                imageStoredCount: sectionType == ContentTypes.ImagePrompt ? imageOutcomes.Stored : null,
+                imageStorageFailedCount: sectionType == ContentTypes.ImagePrompt ? imageOutcomes.StorageFailed : null);
         MarkSectionCompleted(lesson, package, sectionType);
         if (isSingleSectionJob && lesson.PackageStatus == PackageStatus.Generating)
         {
@@ -235,18 +273,64 @@ public class GenerationCoordinator
         if (lesson is null) return Result<TeachingPackage>.Failure("درس یافت نشد.");
 
         var requested = ParseSections(lesson.RequestedSections);
+        var regenerationSections = requested.Where(s => IsExistingSection(lesson.Package ?? new TeachingPackage(), s)).ToArray();
+        // A package's admission contract uses this exact discovered set. Only defer
+        // accounting when that aggregate reservation exists; legacy/direct invocations
+        // without a reservation are still recorded section-by-section.
+        var aggregateRegeneration = regenerationSections.Length > 0 && _usage is not null &&
+            await _usage.HasReservationAsync(_currentTeacher.TeacherId, "regenerate", UsageRequestKey + ":regenerate", ct);
+        _deferredRegenerationMetrics.Clear();
+        _deferRegenerationAccounting = aggregateRegeneration;
         lesson.PackageStatus = PackageStatus.Generating;
         lesson.LastError = null;
         await _lessons.UpdateAsync(lesson, ct);
 
         var firstError = (string?)null;
-        foreach (var section in requested)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var result = await GenerateSectionAsync(lessonId, section, ct, isSingleSectionJob: false);
-            if (!result.Ok)
+            foreach (var section in requested)
             {
-                firstError ??= result.Error;
+                ct.ThrowIfCancellationRequested();
+                var result = await GenerateSectionAsync(lessonId, section, ct, isSingleSectionJob: false);
+                if (!result.Ok) firstError ??= result.Error;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            firstError = "تولید درس لغو شد.";
+            throw;
+        }
+        finally
+        {
+            _deferRegenerationAccounting = false;
+            if (_usage is not null && aggregateRegeneration)
+            {
+                var regenerations = _deferredRegenerationMetrics;
+                var combined = new AiCallMetrics(
+                    PromptTokens: regenerations.Sum(x => x.Metrics.PromptTokens),
+                    CompletionTokens: regenerations.Sum(x => x.Metrics.CompletionTokens),
+                    TotalTokens: regenerations.Sum(x => x.Metrics.TotalTokens),
+                    Attempts: regenerations.Sum(x => x.Metrics.Attempts),
+                    DurationMs: regenerations.Sum(x => x.Metrics.DurationMs),
+                    Provider: CombineMetricValues(regenerations.Select(x => x.Metrics.Provider)),
+                    Model: CombineMetricValues(regenerations.Select(x => x.Metrics.Model)),
+                    LessonId: lessonId, GenerationJobId: JobId > 0 ? JobId : null,
+                    Operation: "regenerate")
+                {
+                    // A section cancelled before its first provider attempt has no measurement:
+                    // never emit a synthetic zero-token entry that would poison mixed-model cost.
+                    ModelUsage = regenerations.Where(x => x.Metrics.Attempts > 0).SelectMany(x => x.Metrics.ModelUsage.Count > 0
+                        ? x.Metrics.ModelUsage
+                        : [new AiModelUsage(x.Metrics.Provider, x.Metrics.Model, x.Metrics.PromptTokens,
+                            x.Metrics.CompletionTokens, x.Metrics.TotalTokens)]).ToArray()
+                };
+                // Partial success still consumes actual work: charge policy units for each
+                // successful regenerated section while preserving all observed metrics.
+                var successfulCount = regenerations.Count(x => x.Succeeded);
+                await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "regenerate",
+                    UsageRequestKey + ":regenerate", successfulCount > 0, combined with { Operation = "regenerate" },
+                    CancellationToken.None,
+                    completedUnits: successfulCount * Math.Max(0, _usage.RegenerateUnits));
             }
         }
 
@@ -274,6 +358,23 @@ public class GenerationCoordinator
         return package is null
             ? Result<TeachingPackage>.Failure("محتوای تولیدشده ذخیره نشد.")
             : Result<TeachingPackage>.Success(package);
+    }
+
+    private static bool IsExistingSection(TeachingPackage package, int sectionType) => sectionType switch
+    {
+        ContentTypes.LessonPlan => package.LessonPlan is not null,
+        ContentTypes.EducationalContent => package.EducationalContent is not null,
+        ContentTypes.Activity => package.Activity is not null,
+        ContentTypes.Quiz => package.Quiz is not null,
+        ContentTypes.ImagePrompt => package.MediaPrompts.Any(x => x.Kind == MediaPromptKind.Image),
+        ContentTypes.VideoPrompt => package.MediaPrompts.Any(x => x.Kind == MediaPromptKind.Video),
+        _ => false
+    };
+
+    private static string? CombineMetricValues(IEnumerable<string?> values)
+    {
+        var distinct = values.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return distinct.Length == 0 ? null : string.Join(",", distinct);
     }
 
     /// <summary>
@@ -332,11 +433,19 @@ public class GenerationCoordinator
     /// is configured. A per-image failure is logged and skipped so the section (whose prompts
     /// are still valuable and copyable) never fails because a picture could not be drawn.
     /// </summary>
-    private async Task RenderImagesAsync(List<ImagePromptModel> prompts, CancellationToken ct)
+    private sealed record ImageOutcomeCounts(int Requested, int Generated, int Stored, int StorageFailed)
     {
-        if (!_images.IsEnabled) return;
+        public static ImageOutcomeCounts Empty { get; } = new(0, 0, 0, 0);
+    }
+
+    private async Task<ImageOutcomeCounts> RenderImagesAsync(List<ImagePromptModel> prompts, int lessonId, CancellationToken ct)
+    {
+        if (!_images.IsEnabled) return ImageOutcomeCounts.Empty;
 
         var limit = Math.Min(prompts.Count, _images.MaxImagesPerSection);
+        var generated = 0;
+        var stored = 0;
+        var storageFailed = 0;
         for (var i = 0; i < limit; i++)
         {
             var prompt = prompts[i];
@@ -348,9 +457,42 @@ public class GenerationCoordinator
                 if (IsCurrentOwner is not null && !await IsCurrentOwner(ct)) throw new InvalidOperationException("Job lease was lost before image provider call.");
                 if (_usage is not null && !await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct)) continue;
                 var image = await _images.GenerateAsync(new ImageGenerationRequest(prompt.FinalPrompt), ct);
-                prompt.ImageUrl = await _imageStore.SaveAsync(image.Data, image.ContentType, ct);
+                generated += Math.Max(1, image.Usage?.ImageCount ?? 1);
+                var imageUsage = image.Usage;
+                var metrics = new AiCallMetrics(
+                    PromptTokens: imageUsage?.PromptTokens ?? 0,
+                    CompletionTokens: imageUsage?.CompletionTokens ?? 0,
+                    TotalTokens: imageUsage?.TotalTokens ?? 0,
+                    Attempts: 1,
+                    Provider: image.Provider ?? _images.Name,
+                    Model: image.Model,
+                    LessonId: lessonId,
+                    GenerationJobId: JobId);
+                try
+                {
+                    prompt.ImageUrl = await _imageStore.SaveAsync(image.Data, image.ContentType, ct);
+                    stored++;
+                }
+                catch
+                {
+                    storageFailed++;
+                    if (_usage is not null)
+                        await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, true,
+                            metrics, ct, imageCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
+                            providerCostMicros: imageUsage?.ProviderCostMicros,
+                            costStatus: imageUsage?.CostStatus ?? "Unknown", imageOperation: true,
+                            imageRequestedCount: 1, imageGeneratedCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
+                            imageStoredCount: 0, imageStorageFailedCount: Math.Max(1, imageUsage?.ImageCount ?? 1));
+                    throw;
+                }
                 prompt.ImageGeneratedAt = DateTime.UtcNow;
-                if (_usage is not null) await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, true, 1, ct: ct);
+                if (_usage is not null)
+                    await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, true,
+                        metrics, ct, imageCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
+                        providerCostMicros: imageUsage?.ProviderCostMicros,
+                        costStatus: imageUsage?.CostStatus ?? "Unknown", imageOperation: true,
+                        imageRequestedCount: 1, imageGeneratedCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
+                        imageStoredCount: 1, imageStorageFailedCount: 0);
             }
             catch (OperationCanceledException)
             {
@@ -358,10 +500,15 @@ public class GenerationCoordinator
             }
             catch (Exception ex)
             {
-                if (_usage is not null) await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, false, ct: ct);
+                if (_usage is not null && generated == 0 && await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct))
+                    await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, false,
+                        new AiCallMetrics(Attempts: 1, Provider: _images.Name, LessonId: lessonId, GenerationJobId: JobId), ct,
+                        imageCount: 0, costStatus: "Unknown", imageOperation: true, imageRequestedCount: 1,
+                        imageGeneratedCount: 0, imageStoredCount: 0, imageStorageFailedCount: 0);
                 _logger.LogWarning(ex, "Image rendering failed for prompt {Index}", i + 1);
             }
         }
+        return new ImageOutcomeCounts(limit, generated, stored, storageFailed);
     }
 
     private static string UsageOperation(int sectionType) => sectionType switch

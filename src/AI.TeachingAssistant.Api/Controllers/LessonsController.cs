@@ -22,6 +22,7 @@ public class LessonsController : ControllerBase
     private readonly ILessonRepository _repository;
     private readonly IUsageService _usage;
     private readonly ImageGenerationOptions _imageOptions;
+    private readonly UsageOptions _usageOptions;
 
     public LessonsController(
         LessonService lessons,
@@ -29,7 +30,8 @@ public class LessonsController : ControllerBase
         IGenerationJobQueue jobs,
         ILessonRepository repository,
         IUsageService usage,
-        ImageGenerationOptions imageOptions)
+        ImageGenerationOptions imageOptions,
+        UsageOptions? usageOptions = null)
     {
         _lessons = lessons;
         _sections = sections;
@@ -37,6 +39,7 @@ public class LessonsController : ControllerBase
         _repository = repository;
         _usage = usage;
         _imageOptions = imageOptions;
+        _usageOptions = usageOptions ?? new UsageOptions();
     }
 
     [HttpPost]
@@ -74,15 +77,31 @@ public class LessonsController : ControllerBase
     [HttpPost("{id:int}/generate")]
     public async Task<IActionResult> Generate(int id, CancellationToken ct)
     {
-        var lesson = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: false, ct);
+        var lesson = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: true, ct);
         if (lesson is null) return NotFound(new { error = "درس یافت نشد." });
         var requested = lesson.RequestedSections.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var value) ? value : -1).Where(x => x > 0).Distinct().ToArray();
         if (requested.Length == 0) requested = ContentTypes.AllSections.ToArray();
-        var operations = requested.Select(MapOperation).ToArray();
-        if (operations.Contains("image-prompt") && _imageOptions.IsEnabled) operations = [.. operations, "image"];
+        var operations = requested.Select(section =>
+        {
+            var mapped = MapOperation(section);
+            return (section, Operation: lesson.Package?.CompletedSections.Contains(section.ToString()) == true ? "regenerate" : mapped);
+        }).ToArray();
+        var sectionOperations = operations.Select(x => x.Operation).ToList();
+        var regenerateCount = sectionOperations.Count(x => x == "regenerate");
+        var usageOperations = sectionOperations.Where(x => x != "regenerate").ToList();
+        // One reservation represents the aggregate regeneration; its units reflect each
+        // existing requested section and are finalized once by the coordinator.
+        if (regenerateCount > 0) usageOperations.Add("regenerate");
+        if (usageOperations.Contains("image-prompt") && _imageOptions.IsEnabled) usageOperations.Add("image");
+        if (operations.Any(x => x.Operation == "regenerate" && x.section == ContentTypes.ImagePrompt) && _imageOptions.IsEnabled)
+            usageOperations.Add("image");
+        var reservedPrompt = operations.Sum(x => _usageOptions.InputTokensFor(MapOperation(x.section), x.Operation == "regenerate"));
+        var reservedCompletion = operations.Sum(x => _usageOptions.TotalTokensFor(MapOperation(x.section), x.Operation == "regenerate")
+            - _usageOptions.InputTokensFor(MapOperation(x.section), x.Operation == "regenerate"));
         var key = Guid.NewGuid().ToString("N");
-        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, operations, key, ct, _imageOptions.IsEnabled ? 3 : 0))
+        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, usageOperations, key, ct, _imageOptions.IsEnabled ? 3 : 0,
+                Math.Max(1, regenerateCount), id, regenerateCount > 0, reservedPrompt, reservedCompletion, reservedPrompt + reservedCompletion))
         {
             Response.Headers.RetryAfter = "60";
             return StatusCode(429, new { error = "به سقف کوتاه‌مدت یا سهمیه امروز رسیده‌اید. کمی بعد یا پس از بازنشانی روزانه دوباره تلاش کنید." });
@@ -97,17 +116,27 @@ public class LessonsController : ControllerBase
     [HttpPost("{id:int}/generate/{section}")]
     public async Task<IActionResult> GenerateSection(int id, string section, CancellationToken ct)
     {
-        var lesson = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: false, ct);
+        var lesson = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: true, ct);
         if (lesson is null) return NotFound(new { error = "درس یافت نشد." });
 
         var sectionType = SectionCode(section);
         if (sectionType is null) return BadRequest(new { error = "نوع محتوای نامعتبر است." });
         var operation = MapOperation(sectionType.Value);
-        var operations = sectionType == ContentTypes.ImagePrompt && _imageOptions.IsEnabled ? new[] { operation, "image" } : [operation];
-        if (lesson.Package?.CompletedSections.Contains(sectionType.Value.ToString()) == true && operation != "image-prompt")
+        // Resolve the billable operation before constructing the exact admission contract.
+        // Regenerating an image prompt still uses text regenerate units; rendered image units
+        // remain a separate reservation and are never folded into text units.
+        if (lesson.Package?.CompletedSections.Contains(sectionType.Value.ToString()) == true)
             operation = "regenerate";
+        var operations = sectionType == ContentTypes.ImagePrompt && _imageOptions.IsEnabled
+            ? new[] { operation, "image" }
+            : [operation];
+        var isRegeneration = operation == "regenerate";
+        var sectionKey = MapOperation(sectionType.Value);
+        var reservedPrompt = _usageOptions.InputTokensFor(sectionKey, isRegeneration);
+        var reservedCompletion = _usageOptions.TotalTokensFor(sectionKey, isRegeneration) - reservedPrompt;
         var key = Guid.NewGuid().ToString("N");
-        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, operations, key, ct, _imageOptions.IsEnabled ? 3 : 0))
+        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, operations, key, ct, _imageOptions.IsEnabled ? 3 : 0,
+                isRegeneration ? 1 : 0, id, isRegeneration, reservedPrompt, reservedCompletion, reservedPrompt + reservedCompletion))
         {
             Response.Headers.RetryAfter = "60";
             return StatusCode(429, new { error = "به سقف کوتاه‌مدت یا سهمیه امروز رسیده‌اید. کمی بعد یا پس از بازنشانی روزانه دوباره تلاش کنید." });

@@ -8,8 +8,8 @@
 
 ## Technology Stack
 
-- .NET 9 / ASP.NET Core (Razor Components, MVC Controllers)
-- EF Core 9 + Microsoft.Data.Sqlite
+- .NET 10 / ASP.NET Core (Razor Components, MVC Controllers)
+- EF Core 10 + Microsoft.Data.Sqlite
 - System.Text.Json (payload بخش‌ها + DTO ها با JsonStringEnumConverter)
 - xUnit + Microsoft.Data.Sqlite in-memory برای تست
 - بدون ORM دیگر، بدون کتابخانه UI، بدون DI container ثالث
@@ -43,7 +43,7 @@
 
 ## Data Access
 
-- **ORM:** EF Core 9 (Code-first)
+- **ORM:** EF Core 10 (Code-first)
 - **DbContext:** `Infrastructure/Persistence/AppDbContext.cs` — maxLength ها و cascade ها در `OnModelCreating`
 - **Repositories:** `TeacherRepository`, `LessonRepository`, `TeachingPackageRepository` در `Infrastructure/Repositories/Repositories.cs` (اینترفیس‌ها در `Application/Interfaces/IRepositories.cs`)
 - **Payload pattern:** محتوای تولیدی هر بخش به‌صورت JSON text در ستون `PayloadJson` ذخیره و با `PayloadJson.Serialize/Deserialize` (camelCase + enum-as-string) به Model دامنه تبدیل می‌شود
@@ -126,7 +126,7 @@ OpenAiCompatibleProvider                Infrastructure/Ai/OpenAiCompatibleProvid
   - فعال‌سازی: AI_PROVIDER=xkiro (یا openai) — پیش‌فرض امن mock است
   - ApiKey فقط از env/secret: AI_API_KEY یا XKIRO_API_KEY — هرگز در repo/log/exception نیست
   - خطاهای فارسی استاندارد: کلید تنظیم نشده / احراز هویت ناموفق / rate limit / timeout
-  - Model پیش‌فرض/configured: stealth/big-pickle (قابل override با AI_MODEL؛ شناسه باید در کاتالوگ xKiro موجود و برای حساب قابل استفاده باشد)
+  - Model پیش‌فرض/configured: z-ai/glm-5.3-flash-free (قابل override با AI_MODEL؛ شناسه باید در کاتالوگ xKiro موجود و برای حساب قابل استفاده باشد)
 ```
 
 وضعیت اتصال (بروزرسانی Step 3):
@@ -136,16 +136,32 @@ Real AI Provider: Implemented — xKiro (OpenAI-compatible)
 Base URL:         https://api.xkiro.com/v1
 Provider:         xKiro
 Authentication:   API Key via environment variable (AI_API_KEY یا XKIRO_API_KEY)
-Model:            stealth/big-pickle (قابل override با AI_MODEL؛ مقدار environment بر appsettings اولویت دارد)
-Fallback:         mistralai/mistral-large-2512 (قابل override با AI_FALLBACK_MODEL؛ فقط برای خطاهای transient)
+Model:            z-ai/glm-5.3-flash-free (قابل override با AI_MODEL؛ مقدار environment بر appsettings اولویت دارد)
+Fallback:         deepseek/deepseek-v4.1-flash-free (قابل override با AI_FALLBACK_MODEL؛ فقط برای خطاهای transient)
 Mock Provider:    Available (پیش‌فرض؛ مقدار AI_PROVIDER باید xkiro/openai باشد تا provider واقعی فعال شود)
 RAG:              Not implemented
 ```
 
-- **Prompt Builders و generation:** جزئیات prompt، اعتبارسنجی فارسی، اندازه‌گیری token و retry در `SectionGenerationService` و builderهای Application پیاده‌سازی شده‌اند. مدل اصلی تنظیم‌شده `stealth/big-pickle` و fallback `mistralai/mistral-large-2512` هستند (قابل override با `AI_MODEL` و `AI_FALLBACK_MODEL`). fallback حداکثر یک بار و تنها برای خطاهای گذرا اجرا می‌شود؛ خطای احراز هویت یا شناسه نامعتبر الزاماً failover نمی‌کند. موجودبودن مدل و مجوز حساب باید در کاتالوگ/runtime xKiro تأیید شود.
+- **Prompt Builders و generation:** جزئیات prompt، اعتبارسنجی فارسی، اندازه‌گیری token و retry در `SectionGenerationService` و builderهای Application پیاده‌سازی شده‌اند. مدل اصلی تنظیم‌شده `z-ai/glm-5.3-flash-free` و fallback `deepseek/deepseek-v4.1-flash-free` هستند (قابل override با `AI_MODEL` و `AI_FALLBACK_MODEL`). fallback حداکثر یک بار و تنها برای خطاهای گذرا اجرا می‌شود؛ خطای احراز هویت یا شناسه نامعتبر الزاماً failover نمی‌کند. موجودبودن مدل و مجوز حساب باید در کاتالوگ/runtime xKiro تأیید شود.
 - **Regeneration (`تولید مجدد`):** رجنیریت یک بخش، هشی فشرده از خروجی قبلی را فقط به‌عنوان «مرجع تفاوت» به پرامپت اضافه می‌کند (`RegenerationInfo` در `GenerationContext`؛ بلاک مشترک در `PromptContextBuilder.AppendRegenerationBlock`؛ ساخت در `GenerationCoordinator.BuildRegeneration`) — مدل صریحاً از کپی/پارافریز نسخه‌ی قبلی منع می‌شود و باید رویکرد آموزشی متفاوتی بدهد. کنترل تکراری سبک (Jaccard ≥0.65 + بازاستفاده ≥60٪ خطوط، بدون embedding) در `RegenerationSupport.IsNearDuplicate` با حداکثر یک retry با «توجه ویژه» تنوع، در `SectionGenerationService`. Controller/worker وضعیت درس را قبل از ۲۰۲/اجرا به Generating می‌برند تا polling هرگز رجنیریت را بی‌اثر نبیند؛ در شکست، وضعیت قبلی (Ready برای بسته‌ی کامل، وگرنه Failed) برمی‌گردد و محتوای قبلی دست‌نخورده می‌ماند.
-- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (مدل اصلی `stealth/big-pickle` و fallback `mistralai/mistral-large-2512`)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`). provider پیش‌فرض Mock است؛ برای xKiro باید `AI_PROVIDER=xkiro` و کلید از محیط/Secret Manager تنظیم شود. شناسه و مجازبودن مدل باید در کاتالوگ و حساب runtime بررسی شود.
+- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (مدل اصلی `z-ai/glm-5.3-flash-free` و fallback `deepseek/deepseek-v4.1-flash-free`)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`). provider پیش‌فرض Mock است؛ برای xKiro باید `AI_PROVIDER=xkiro` و کلید از محیط/Secret Manager تنظیم شود. شناسه و مجازبودن مدل باید در کاتالوگ و حساب runtime بررسی شود.
 
+### Token accounting and output control (CR1–CR5)
+
+```text
+PromptBuilder (MaxOutputTokens per section)
+   → SectionGenerationService (AiRequest.MaxTokens + temperature per section)
+      → IAIProvider.CompleteAsync  (no dependency on a concrete gateway)
+         → OpenAiCompatibleProvider → {usage, model, finish_reason}
+            → AiResponse → AiCallMetrics (aggregated across attempts)
+               → GenerationCoordinator → IUsageService.CompleteReservationAsync
+                  → UsageEvents (tokens, provider, model, cost, attempts, duration)
+```
+
+- `AiCallMetrics` تنها مسیر اندازهگیری است؛ providers جدید فقط `AiResponse` را پر میکنند و نیازی به سرویس Accountinger جداگانه نیست.
+- سقف خروجی هر بخش از ثابت `MaxOutputTokens` همان Prompt Builder خوانده میشود و در `OpenAiCompatibleProvider` با `AI:MaxTokens` محدود میشود (`Math.Min`). مدل/قیمتها وابسته به xKiro نیستند.
+- آزمایش کنترلشده (۲۲ نوامبر ۲۰۲۶، xKiro / مدل اصلی آن زمان `stealth/big-pickle` که اکنون از کاتالوگ حذف شده، بدون لاگ کردن محتوای پرامپت): با `max_tokens=2000`، پاسخ `completion_tokens=2000` و `finish_reason=length` برگشت؛ با `max_tokens=50`، دقیقاً ۵۰ توکن. بنابراین **رفتار فعلی گیتوی سقف را رعایت میکند** و علت اعداد تاریخیِ بزرگتر از سقف در لاگهای مصرف قدیمی تأییدنشده باقی است. اکنون `Model` و `FinishReason` و `RequestedMaxTokens` ثبت میشوند تا علت قابل تشخیص باشد.
+- هزینه از جدول `AI:Pricing:Models` محاسبه میشود و در نبود قیمت، صریحاً `Unknown` است.
 ## Dependency Injection
 
 `Infrastructure/DependencyInjection.AddTeachingAssistantInfrastructure`:

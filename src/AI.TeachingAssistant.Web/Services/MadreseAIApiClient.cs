@@ -122,6 +122,10 @@ public sealed class UsageDto
     public DateTime ResetsAtUtc { get; set; }
     public int WarningPercent { get; set; }
     public Dictionary<string, int> Operations { get; set; } = new();
+    /// <summary>Real provider-reported consumption. Never treats an unknown price as zero.</summary>
+    public UsageTokenDto Tokens { get; set; } = new();
+    public Dictionary<string, int> CostStatuses { get; set; } = new();
+    public Dictionary<string, UsageOperationDto> Details { get; set; } = new();
 }
 
 public sealed class UsageBucketDto
@@ -129,4 +133,31 @@ public sealed class UsageBucketDto
     public int Limit { get; set; }
     public int Used { get; set; }
     public int Remaining { get; set; }
+}
+
+public sealed class UsageTokenDto
+{
+    public int PromptTokens { get; set; }
+    public int CompletionTokens { get; set; }
+    public int TotalTokens { get; set; }
+    public string CostStatus { get; set; } = "Unknown";
+    public long? ProviderCostMicros { get; set; }
+}
+
+public sealed class UsageOperationDto
+{
+    public int Units { get; set; }
+    public int PromptTokens { get; set; }
+    public int CompletionTokens { get; set; }
+    public int TotalTokens { get; set; }
+    public string? Provider { get; set; }
+    public string? Model { get; set; }
+    public string CostStatus { get; set; } = "Unknown";
+    public long? ProviderCostMicros { get; set; }
+    public int Attempts { get; set; }
+    public int ImageRequestedCount { get; set; }
+    public int ImageGeneratedCount { get; set; }
+    public int ImageStoredCount { get; set; }
+    public int ImageStorageFailedCount { get; set; }
+    public bool IsRegeneration { get; set; }
 }

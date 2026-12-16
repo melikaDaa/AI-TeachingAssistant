@@ -5,7 +5,8 @@ public sealed record AiRequest(
     string SystemPrompt,
     string UserPrompt,
     int MaxTokens = 2000,
-    double Temperature = 0.7);
+    double Temperature = 0.7,
+    int MaxInputTokens = 0);
 
 /// <summary>
 /// Token accounting reported by the provider for one call. Nullable on <see cref="AiResponse"/>
@@ -14,8 +15,19 @@ public sealed record AiRequest(
 /// </summary>
 public sealed record AiUsage(int PromptTokens, int CompletionTokens, int TotalTokens);
 
-/// <summary>Raw text response from the AI provider, with optional token accounting.</summary>
-public sealed record AiResponse(string Content, AiUsage? Usage = null);
+/// <summary>
+/// Raw text response from the AI provider, with optional token accounting and the
+/// identity of the provider/model that actually answered. <see cref="FinishReason"/> is the
+/// gateway's own stop reason (null when the gateway omits it) so truncation can be detected
+/// instead of being mistaken for normal content.
+/// </summary>
+public sealed record AiResponse(
+    string Content,
+    AiUsage? Usage = null,
+    string? Provider = null,
+    string? Model = null,
+    string? FinishReason = null,
+    int RequestedMaxTokens = 0);
 
 /// <summary>
 /// Thrown when an AI call fails (timeout, network, rate limit, empty response, ...).
@@ -39,6 +51,13 @@ public interface IAIProvider
 {
     /// <summary>Human-friendly provider name for logs and diagnostics.</summary>
     string Name { get; }
+
+    /// <summary>
+    /// Stable provider identifier persisted with usage records (e.g. "mock", "xkiro"),
+    /// independent of display names or model choices. A default keeps lightweight test doubles
+    /// source-compatible; real providers override it with a meaningful id.
+    /// </summary>
+    string ProviderId => "unknown";
 
     Task<AiResponse> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default);
 }

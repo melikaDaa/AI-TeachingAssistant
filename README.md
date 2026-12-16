@@ -10,6 +10,11 @@ video prompt — all in Persian, RTL-first.
 
 ## Quick start
 
+> **Requires the .NET 10 SDK (LTS).** The repository pins the SDK in `global.json`
+> (`10.0.100`, `rollForward: latestFeature`) and the EF Core tool in
+> `.config/dotnet-tools.json`, so run `dotnet tool restore` once before using
+> `dotnet ef`. The previous target, .NET 9, is out of support since 10 November 2026.
+
 ```bash
 dotnet run --project src/AI.TeachingAssistant.Web
 # → http://localhost:5000  (Persian RTL UI + REST API in one process)
@@ -28,7 +33,7 @@ Configuration comes from environment variables; never commit secrets:
 ```bash
 AI_PROVIDER=xkiro           # default: mock; `openai` is also accepted
 AI_API_KEY=<secret>         # or XKIRO_API_KEY
-# Optional: AI_BASE_URL, AI_MODEL (default: stealth/big-pickle), AI_FALLBACK_MODEL (default: mistralai/mistral-large-2512)
+# Optional: AI_BASE_URL, AI_MODEL (default: z-ai/glm-5.3-flash-free), AI_FALLBACK_MODEL (default: deepseek/deepseek-v4.1-flash-free)
 # To use xKiro rather than the default mock provider, set AI_PROVIDER=xkiro and provide AI_API_KEY (or XKIRO_API_KEY).
 ```
 
@@ -38,7 +43,7 @@ configured and the primary provider call fails transiently.
 
 ## Architecture
 
-Clean Architecture, .NET 9, Blazor Web App (Interactive Server) + REST API:
+Clean Architecture, .NET 10, Blazor Web App (Interactive Server) + REST API:
 
 ```
 src/

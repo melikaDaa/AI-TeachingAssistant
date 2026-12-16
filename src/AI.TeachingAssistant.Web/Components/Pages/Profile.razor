@@ -62,6 +62,24 @@
             @QuotaCard(_usage.Image, isImage: true)
         </div>
 
+        @* Existing quota cards stay untouched; these lines only surface the real provider report. *@
+        <div class="usage-reset-line" role="status">
+            <span class="usage-reset-line__item">توکن امروز: @_usage.Tokens.TotalTokens (@_usage.Tokens.PromptTokens ورودی / @_usage.Tokens.CompletionTokens خروجی)</span>
+            <span class="usage-reset-line__item usage-reset-line__item--muted">@CostLabel(_usage.Tokens)</span>
+        </div>
+        @if (_usage.Details.Count > 0)
+        {
+            <div class="usage-reset-line">
+                @foreach (var detail in _usage.Details.OrderByDescending(x => x.Value.TotalTokens).Take(4))
+                {
+                    <span class="usage-reset-line__item usage-reset-line__item--muted">
+                        @OperationLabel(detail.Key): @detail.Value.TotalTokens توکن@(string.IsNullOrWhiteSpace(detail.Value.Model) ? "" : $" · {detail.Value.Model}")
+                        @(string.Equals(detail.Value.CostStatus, "Unknown", StringComparison.OrdinalIgnoreCase) ? " · هزینه نامشخص" : "")
+                    </span>
+                }
+            </div>
+        }
+
         @if (AnyNearWarning())
         {
             <div class="usage-warning" role="status">
@@ -172,6 +190,18 @@ else
     private bool AnyNearWarning() => _usage is not null &&
         ((HasLimit(_usage.Text) && Percent(_usage.Text.Used, _usage.Text.Limit) >= _usage.WarningPercent) ||
          (HasLimit(_usage.Image) && Percent(_usage.Image.Used, _usage.Image.Limit) >= _usage.WarningPercent));
+
+    private static string CostLabel(UsageTokenDto tokens) => string.Equals(tokens.CostStatus, "Known", StringComparison.OrdinalIgnoreCase)
+        ? tokens.ProviderCostMicros is null
+            ? "هزینه: نامشخص"
+            : $"هزینه ثبت‌شده: {tokens.ProviderCostMicros.Value / 1_000_000d:F2} (بر اساس جدول قیمت)"
+        : "هزینه: نامشخص (قیمت مدل در دسترس نیست)";
+
+    private static string OperationLabel(string key) => key switch
+    {
+        "lesson-plan" => "طرح درس", "content" => "محتوا", "activity" => "فعالیت", "quiz" => "آزمون",
+        "image-prompt" => "تصویر", "video-prompt" => "ویدئو", "regenerate" => "بازتولید", _ => key
+    };
 
     private static bool HasLimit(UsageBucketDto bucket) => bucket.Limit > 0 && bucket.Used >= 0 && bucket.Remaining >= 0;
     private static int Percent(int used, int limit) => limit <= 0 ? 0 : Math.Clamp((int)Math.Round(100d * used / limit), 0, 100);

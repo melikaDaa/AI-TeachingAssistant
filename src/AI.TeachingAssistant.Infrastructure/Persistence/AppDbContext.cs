@@ -53,9 +53,18 @@ public class AppDbContext : DbContext
             e.Property(x => x.Provider).HasMaxLength(80);
             e.Property(x => x.Model).HasMaxLength(120);
             e.Property(x => x.CostStatus).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ImageCostStatus).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ImageCostStatus).HasDefaultValue("Unknown");
+            e.Property(x => x.ImageRequestedCount).HasDefaultValue(0);
+            e.Property(x => x.ImageGeneratedCount).HasDefaultValue(0);
+            e.Property(x => x.ImageStoredCount).HasDefaultValue(0);
+            e.Property(x => x.ImageStorageFailedCount).HasDefaultValue(0);
             e.Property(x => x.OutcomeDetail).HasMaxLength(80);
+            e.Property(x => x.ModelUsageJson);
+            e.Property(x => x.FinishReason).HasMaxLength(20);
             e.HasIndex(x => x.RequestKey).IsUnique();
             e.HasIndex(x => new { x.TeacherId, x.CreatedAtUtc });
+            e.HasIndex(x => x.LessonId);
             e.HasOne<Teacher>().WithMany().HasForeignKey(x => x.TeacherId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -66,14 +75,6 @@ public class AppDbContext : DbContext
             e.Property(x => x.FailureCode).HasMaxLength(80);
             e.HasIndex(x => x.RequestKey).IsUnique();
             e.HasIndex(x => new { x.Status, x.CreatedAtUtc });
-        });
-
-        b.Entity<UsageEvent>(e =>
-        {
-            e.Property(x => x.Provider).HasMaxLength(80);
-            e.Property(x => x.Model).HasMaxLength(120);
-            e.Property(x => x.CostStatus).HasMaxLength(30).IsRequired();
-            e.Property(x => x.OutcomeDetail).HasMaxLength(80);
         });
 
         b.Entity<Lesson>(e =>

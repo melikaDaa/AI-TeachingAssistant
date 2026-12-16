@@ -18,7 +18,33 @@ public sealed class UsageController(IUsageService usage, ICurrentTeacher current
             text = new { limit = snapshot.TextLimit, used = snapshot.TextUsed, remaining = Math.Max(0, snapshot.TextLimit - snapshot.TextUsed) },
             image = new { limit = snapshot.ImageLimit, used = snapshot.ImageUsed, remaining = Math.Max(0, snapshot.ImageLimit - snapshot.ImageUsed) },
             resetsAtUtc = snapshot.ResetsAtUtc, warningPercent = snapshot.WarningPercent,
-            operations = snapshot.Operations
+            operations = snapshot.Operations,
+            tokens = new
+            {
+                promptTokens = snapshot.PromptTokens,
+                completionTokens = snapshot.CompletionTokens,
+                totalTokens = snapshot.TotalTokens,
+                costStatus = snapshot.CostStatus,
+                providerCostMicros = snapshot.ProviderCostMicros
+            },
+            costStatuses = snapshot.SafeCostStatuses,
+            details = snapshot.SafeDetails.ToDictionary(kv => kv.Key, kv => new
+            {
+                units = kv.Value.Units,
+                promptTokens = kv.Value.PromptTokens,
+                completionTokens = kv.Value.CompletionTokens,
+                totalTokens = kv.Value.TotalTokens,
+                provider = kv.Value.Provider,
+                model = kv.Value.Model,
+                costStatus = kv.Value.CostStatus,
+                providerCostMicros = kv.Value.ProviderCostMicros,
+                attempts = kv.Value.Attempts,
+                imageRequestedCount = kv.Value.ImageRequestedCount,
+                imageGeneratedCount = kv.Value.ImageGeneratedCount,
+                imageStoredCount = kv.Value.ImageStoredCount,
+                imageStorageFailedCount = kv.Value.ImageStorageFailedCount,
+                isRegeneration = kv.Value.IsRegeneration
+            })
         });
     }
 }

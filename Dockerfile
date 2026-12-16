@@ -1,9 +1,10 @@
 # ---------- Build stage ----------
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Copy project files first for better layer caching.
 COPY AI.TeachingAssistant.sln ./
+COPY global.json ./
 COPY src/AI.TeachingAssistant.Domain/AI.TeachingAssistant.Domain.csproj src/AI.TeachingAssistant.Domain/
 COPY src/AI.TeachingAssistant.Application/AI.TeachingAssistant.Application.csproj src/AI.TeachingAssistant.Application/
 COPY src/AI.TeachingAssistant.Infrastructure/AI.TeachingAssistant.Infrastructure.csproj src/AI.TeachingAssistant.Infrastructure/
@@ -23,7 +24,7 @@ RUN dotnet publish src/AI.TeachingAssistant.Web/AI.TeachingAssistant.Web.csproj 
     --no-restore
 
 # ---------- Runtime stage ----------
-FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
 # Persistent-data root. On Liara mount a Disk at /app/data.

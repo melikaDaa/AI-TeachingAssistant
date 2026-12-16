@@ -12,6 +12,9 @@ public static class EducationalContentPromptBuilder
     /// <summary>Moderate creativity (§17) — same as the plan; prose quality matters here.</summary>
     public const double Temperature = 0.7;
 
+    /// <summary>Output budget for this section (see LessonPlanPromptBuilder.MaxOutputTokens).</summary>
+    public const int MaxOutputTokens = 2000;
+
     public static string BuildUserPrompt(GenerationContext ctx)
     {
         var sb = new StringBuilder(PromptContextBuilder.Build(ctx));

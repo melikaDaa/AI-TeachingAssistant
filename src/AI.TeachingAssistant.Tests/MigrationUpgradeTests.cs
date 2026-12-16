@@ -23,6 +23,12 @@ public sealed class MigrationUpgradeTests
                 db.Teachers.Add(teacher); await db.SaveChangesAsync(); teacherId = teacher.Id;
                 var lesson = new Lesson { TeacherId = teacherId, Title = "Existing", Subject = "Science", Grade = "1", Topic = "Topic", DurationMinutes = 40, StudentLevel = "x" };
                 db.Lessons.Add(lesson); await db.SaveChangesAsync(); lessonId = lesson.Id;
+                // Insert through the OLD schema: use raw SQL with only the columns that existed
+                // at that migration, so the test really exercises an upgrade of legacy data.
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO \"UsageEvents\" (\"TeacherId\",\"Operation\",\"RequestKey\",\"Units\",\"PromptTokens\",\"CompletionTokens\",\"ImageCount\",\"Succeeded\",\"IsReservation\",\"CreatedAtUtc\")" +
+                    " VALUES ({0},'quiz','legacy-usage',1,321,654,0,1,0,{1})",
+                    teacherId, DateTime.UtcNow);
             }
             await using (var upgraded = NewDb(cs))
             {
@@ -38,6 +44,20 @@ public sealed class MigrationUpgradeTests
                 while (await reader.ReadAsync()) columns.Add(reader.GetString(1));
                 Assert.Contains("ProviderCostMicros", columns);
                 Assert.Contains("OutcomeDetail", columns);
+                foreach (var added in new[] { "TotalTokens", "Attempts", "DurationMs", "FinishReason", "RequestedMaxTokens", "LessonId", "GenerationJobId" })
+                    Assert.Contains(added, columns);
+
+                var legacy = await upgraded.UsageEvents.SingleAsync(x => x.RequestKey == "legacy-usage");
+                Assert.Equal(321, legacy.PromptTokens);
+                Assert.Equal(654, legacy.CompletionTokens);
+                Assert.True(legacy.Succeeded);
+                Assert.Equal(0, legacy.TotalTokens);  // new columns get safe defaults, old data untouched
+                Assert.Equal(0, legacy.Attempts);
+                Assert.Null(legacy.LessonId);
+                Assert.Null(legacy.ImageCostMicros);
+                Assert.Equal("Unknown", legacy.ImageCostStatus);
+                // Legacy rows were written before CostStatus existed; migration gives them "".
+                Assert.True(string.IsNullOrEmpty(legacy.CostStatus));
             }
         }
         finally { try { File.Delete(path); } catch (IOException) { } }

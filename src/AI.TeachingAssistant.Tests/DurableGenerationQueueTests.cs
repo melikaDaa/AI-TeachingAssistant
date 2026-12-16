@@ -1,5 +1,6 @@
 using AI.TeachingAssistant.Domain.Entities;
 using AI.TeachingAssistant.Infrastructure.Generation;
+using AI.TeachingAssistant.Infrastructure;
 using AI.TeachingAssistant.Infrastructure.Persistence;
 using AI.TeachingAssistant.Infrastructure.Repositories;
 using AI.TeachingAssistant.Infrastructure.Ai;
@@ -17,6 +18,60 @@ namespace AI.TeachingAssistant.Tests;
 
 public sealed class DurableGenerationQueueTests
 {
+    [Fact]
+    public async Task Scheduled_usage_reconciliation_uses_interval_and_preserves_active_jobs_after_restart()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"usage-reconcile-{Guid.NewGuid():N}.db");
+        var cs = $"Data Source={path};Default Timeout=5";
+        try
+        {
+            int teacherId;
+            await using (var db = NewDb(cs))
+            {
+                await AI.TeachingAssistant.Infrastructure.Persistence.DatabaseInitializer.InitializeAsync(db);
+                var teacher = AddTeacher(db); await db.SaveChangesAsync(); teacherId = teacher.Id;
+                db.GenerationJobs.Add(new GenerationJobRecord
+                {
+                    RequestKey = "still-live", LessonId = 1, TeacherId = teacherId,
+                    SectionType = ContentTypes.LessonPlan, Status = GenerationJobStatus.Processing,
+                    CreatedAtUtc = DateTime.UtcNow.AddHours(-3), UpdatedAtUtc = DateTime.UtcNow,
+                    OwnerId = "worker", FencingToken = 1, LeaseExpiresAtUtc = DateTime.UtcNow.AddMinutes(30)
+                });
+                db.UsageEvents.AddRange(
+                    new AI.TeachingAssistant.Domain.Entities.UsageEvent
+                    {
+                        TeacherId = teacherId, Operation = "lesson-plan", RequestKey = "still-live:lesson-plan",
+                        ParentRequestKey = "still-live", Units = 1, IsReservation = true, Succeeded = false,
+                        CreatedAtUtc = DateTime.UtcNow.AddHours(-3), LeaseExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1)
+                    },
+                    new AI.TeachingAssistant.Domain.Entities.UsageEvent
+                    {
+                        TeacherId = teacherId, Operation = "quiz", RequestKey = "crashed:quiz",
+                        ParentRequestKey = "crashed", Units = 1, IsReservation = true, Succeeded = false,
+                        CreatedAtUtc = DateTime.UtcNow.AddHours(-3), LeaseExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1)
+                    });
+                await db.SaveChangesAsync();
+            }
+
+            var services = new ServiceCollection();
+            services.AddDbContext<AppDbContext>(o => o.UseSqlite(cs));
+            services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+            services.AddSingleton(new UsageOptions { ReservationLeaseMinutes = 30, ShortWindowMinutes = 1 });
+            var provider = services.BuildServiceProvider();
+            var options = new UsageOptions { ReservationLeaseMinutes = 30, ShortWindowMinutes = 1, ReconciliationIntervalMinutes = 17 };
+            var worker = new UsageReconciliationWorker(provider.GetRequiredService<IServiceScopeFactory>(), options,
+                NullLogger<UsageReconciliationWorker>.Instance);
+
+            Assert.Equal(TimeSpan.FromMinutes(17), worker.Interval);
+            await worker.ReconcileOnceAsync();
+
+            await using var verify = NewDb(cs);
+            Assert.True(await verify.UsageEvents.AnyAsync(x => x.ParentRequestKey == "still-live" && x.IsReservation));
+            Assert.False(await verify.UsageEvents.AnyAsync(x => x.ParentRequestKey == "crashed" && x.IsReservation));
+        }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
     [Fact]
     public async Task Enqueued_job_survives_new_queue_scope_and_is_idempotent()
     {

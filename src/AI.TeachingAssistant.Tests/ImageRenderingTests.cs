@@ -7,6 +7,7 @@ using AI.TeachingAssistant.Domain.Entities;
 using AI.TeachingAssistant.Infrastructure.Ai;
 using AI.TeachingAssistant.Infrastructure.Persistence;
 using AI.TeachingAssistant.Infrastructure.Repositories;
+using AI.TeachingAssistant.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -128,6 +129,92 @@ public sealed class ImageRenderingTests : IDisposable
         var images = lesson!.Package!.MediaPrompts.Where(m => m.Kind == MediaPromptKind.Image).ToList();
         Assert.Equal(2, images.Count);
         Assert.All(images, m => Assert.True(string.IsNullOrWhiteSpace(m.ImageModel!.ImageUrl)));
+    }
+
+    [Fact]
+    public async Task Image_rendering_records_actual_count_and_keeps_unknown_image_cost_separate()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ICurrentTeacher, TestCurrentTeacher>();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+        services.AddSingleton<IAIProvider, MockAIProvider>();
+        services.AddSingleton<IImageProvider>(new FakeImageProvider());
+        services.AddSingleton<IImageStore>(new InMemoryImageStore());
+        services.AddScoped<SectionGenerationService>();
+        services.AddScoped<LessonService>();
+        services.AddScoped<PackageSectionService>();
+        services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddSingleton<ILessonRepository, LessonRepository>();
+        services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
+        services.AddSingleton<ITeacherRepository, TeacherRepository>();
+        using var provider = services.BuildServiceProvider();
+
+        var lessonId = await CreateLessonAsync();
+        var lesson = await provider.GetRequiredService<ILessonRepository>().GetByIdAsync(lessonId, includePackage: true);
+        var teacherId = lesson!.TeacherId;
+        var key = "image-accounting-job";
+        var usage = provider.GetRequiredService<IUsageService>();
+        Assert.True(await usage.AdmitAsync(teacherId, ["image-prompt", "image"], key, imageReservations: 3));
+        var coordinator = provider.GetRequiredService<GenerationCoordinator>();
+        coordinator.UsageRequestKey = key;
+
+        var result = await coordinator.GenerateSectionAsync(lessonId, ContentTypes.ImagePrompt);
+        Assert.True(result.Ok, result.Error);
+
+        var imageRows = await provider.GetRequiredService<AppDbContext>().UsageEvents.Where(x => x.Operation == "image").ToListAsync();
+        Assert.Equal(2, imageRows.Count(x => !x.IsReservation && x.Succeeded));
+        Assert.All(imageRows.Where(x => !x.IsReservation && x.Succeeded), row =>
+        {
+            Assert.Equal(1, row.ImageCount);
+            Assert.Equal("fake-image-provider", row.Provider);
+            Assert.Equal("Unknown", row.ImageCostStatus);
+            Assert.Null(row.ImageCostMicros);
+            Assert.Equal(1, row.Units); // reserved image policy unit, distinct from image quantity
+        });
+        Assert.Equal(1, (await usage.GetAsync(teacherId)).TextUsed); // prompt-generation operation is separately counted
+        Assert.Equal(2, (await usage.GetAsync(teacherId)).ImageUsed); // reserved image quota units; actual count is ImageCount
+    }
+
+    [Fact]
+    public async Task Provider_image_usage_is_not_lost_when_local_storage_fails()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ICurrentTeacher, TestCurrentTeacher>();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+        services.AddSingleton<IAIProvider, MockAIProvider>();
+        services.AddSingleton<IImageProvider, SuccessfulMeteredImageProvider>();
+        services.AddSingleton<IImageStore, ThrowingImageStore>();
+        services.AddScoped<SectionGenerationService>();
+        services.AddScoped<LessonService>();
+        services.AddScoped<PackageSectionService>();
+        services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
+        services.AddSingleton<ILessonRepository, LessonRepository>();
+        services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
+        services.AddSingleton<ITeacherRepository, TeacherRepository>();
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        using var provider = services.BuildServiceProvider();
+        var lessonId = await CreateLessonAsync();
+        var lesson = await provider.GetRequiredService<ILessonRepository>().GetByIdAsync(lessonId, includePackage: true);
+        var key = "image-storage-failure";
+        var usage = provider.GetRequiredService<IUsageService>();
+        Assert.True(await usage.AdmitAsync(lesson!.TeacherId, ["image-prompt", "image"], key, imageReservations: 1));
+        var coordinator = provider.GetRequiredService<GenerationCoordinator>();
+        coordinator.UsageRequestKey = key;
+
+        Assert.True((await coordinator.GenerateSectionAsync(lessonId, ContentTypes.ImagePrompt)).Ok);
+        var row = await provider.GetRequiredService<AppDbContext>().UsageEvents.SingleAsync(x => x.RequestKey == UsageReservationKeys.Image(key, 0));
+        Assert.True(row.Succeeded); // provider-generated image remains billable although local storage failed
+        Assert.Equal(1, row.ImageCount);
+        Assert.Equal("metered-image-provider", row.Provider);
+        Assert.Equal("image-v1", row.Model);
+        Assert.Equal(321, row.ImageCostMicros);
+        Assert.Equal("Known", row.ImageCostStatus);
+        Assert.Equal("provider-cost-reported", row.OutcomeDetail);
     }
 
     public void Dispose()

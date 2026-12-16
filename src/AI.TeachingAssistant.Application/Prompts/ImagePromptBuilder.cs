@@ -12,6 +12,9 @@ public static class ImagePromptBuilder
     /// <summary>Higher creativity (§17) — visual concepts benefit from imaginative angles.</summary>
     public const double Temperature = 0.8;
 
+    /// <summary>Output budget for this section (see LessonPlanPromptBuilder.MaxOutputTokens).</summary>
+    public const int MaxOutputTokens = 2000;
+
     public static string BuildUserPrompt(GenerationContext ctx)
     {
         var sb = new StringBuilder(PromptContextBuilder.Build(ctx));

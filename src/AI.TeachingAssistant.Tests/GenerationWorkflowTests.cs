@@ -39,6 +39,9 @@ public sealed class GenerationWorkflowTests : IDisposable
         services.AddScoped<LessonService>();
         services.AddScoped<PackageSectionService>();
         services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService>(sp => new AI.TeachingAssistant.Application.Services.UsageService(
+            sp.GetRequiredService<AppDbContext>(), new UsageOptions { DailyTextUnits = 100, DailyImageUnits = 20,
+                TextSectionUnits = 2, RegenerateUnits = 7, ShortWindowRequests = 100 }));
         services.AddSingleton<ILessonRepository, LessonRepository>();
         services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
         services.AddSingleton<ITeacherRepository, TeacherRepository>();
@@ -130,6 +133,31 @@ public sealed class GenerationWorkflowTests : IDisposable
         Assert.Equal(planPayload, after!.Package!.LessonPlan!.PayloadJson); // untouched (spec §20)
         Assert.NotEqual(quizBefore, after.Package.Quiz!.PayloadJson);       // actually regenerated
         Assert.Equal(PackageStatus.Ready, after.PackageStatus);
+    }
+
+    [Fact]
+    public async Task Package_rerun_aggregates_regeneration_metrics_once_and_is_idempotent()
+    {
+        var id = await CreateLessonAsync(new List<int> { ContentTypes.Quiz, ContentTypes.Activity });
+        Assert.True((await Coordinator.GeneratePackageAsync(id)).Ok);
+        var db = _provider.GetRequiredService<AppDbContext>();
+        var teacherId = await db.Lessons.Where(x => x.Id == id).Select(x => x.TeacherId).SingleAsync();
+        const string key = "aggregate-regenerate";
+        var usage = _provider.GetRequiredService<IUsageService>();
+        Assert.True(await usage.AdmitAsync(teacherId, ["regenerate"], key, regenerateCount: 2));
+        Assert.True(await usage.AdmitAsync(teacherId, ["regenerate"], key, regenerateCount: 2));
+        var coordinator = Coordinator;
+        coordinator.UsageRequestKey = key;
+        Assert.True((await coordinator.GeneratePackageAsync(id)).Ok);
+        await usage.CompleteReservationAsync(teacherId, "regenerate", key + ":regenerate", true,
+            new AiCallMetrics(PromptTokens: 999, Attempts: 99)); // repeated completion must not overwrite aggregate
+        var row = await db.UsageEvents.SingleAsync(x => x.RequestKey == key + ":regenerate");
+        Assert.False(row.IsReservation);
+        Assert.True(row.Succeeded);
+        Assert.Equal(14, row.Units);
+        Assert.True(row.Attempts >= 2);
+        Assert.True(row.PromptTokens < 999);
+        Assert.False(await db.UsageEvents.AnyAsync(x => x.ParentRequestKey == key && x.IsReservation));
     }
 
     [Fact]

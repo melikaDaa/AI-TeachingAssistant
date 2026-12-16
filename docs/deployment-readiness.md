@@ -32,7 +32,7 @@ The application reads these environment variables (exact names are significant):
 
 - `AI_PROVIDER=xkiro` to select the OpenAI-compatible real text provider (`openai` is also supported).
 - `AI_API_KEY` or `XKIRO_API_KEY` for the text-provider secret. Keep it only in Liara's secret/environment settings.
-- Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `stealth/big-pickle`), `AI_FALLBACK_MODEL` (appsettings default: `mistralai/mistral-large-2512`). Environment variables override appsettings. Set `AI_PROVIDER=xkiro` and configure `AI_API_KEY` (or `XKIRO_API_KEY`) to use the real xKiro provider; otherwise the application uses the mock provider. Confirm model availability and account access in the current xKiro catalog.
+- Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `z-ai/glm-5.3-flash-free`), `AI_FALLBACK_MODEL` (appsettings default: `deepseek/deepseek-v4.1-flash-free`). Environment variables override appsettings. Set `AI_PROVIDER=xkiro` and configure `AI_API_KEY` (or `XKIRO_API_KEY`) to use the real xKiro provider; otherwise the application uses the mock provider. Confirm model availability and account access in the current xKiro catalog.
 - Optional image generation: `AI_IMAGE_PROVIDER=xkiro`, `AI_IMAGE_API_KEY` (falls back to the text key), `AI_IMAGE_BASE_URL`, `AI_IMAGE_MODEL`, `AI_IMAGE_SIZE`, and `AI_IMAGE_STORAGE_ROOT`.
 - Database: `ConnectionStrings__Default`.
 
@@ -52,14 +52,19 @@ No Docker `HEALTHCHECK` is declared because the runtime image does not guarantee
 
 ## Runtime support
 
-The projects and Docker stages target .NET 9. Microsoft's support policy lists .NET 9 as STS with end of support on **November 10, 2026**. Schedule a separate framework/runtime upgrade before that date; do not deploy an unsupported runtime after support ends. Source: [Microsoft .NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core).
+The projects and Docker stages target .NET 10. Microsoft's support policy lists .NET 10 as LTS released on **November 11, 2025**, with end of support on **November 14, 2028**. The previous target, .NET 9 (STS), reached end of support on **November 10, 2026** and must not be deployed. Do not move to .NET 11 without checking its support phase: it is STS, not LTS. Source: [Microsoft .NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core).
 # Usage Accounting و Durable Generation
 
 ## سهمیه و Rate Limit
 
 - `Usage:DailyTextUnits` و `Usage:DailyImageUnits` سقف‌های policy قابل تنظیم‌اند؛ این‌ها قیمت یا هزینهٔ پولی Provider نیستند. مقادیر پیش‌فرض به‌ترتیب ۱۲۰ و ۲۴ واحد باقی می‌مانند.
 - `Usage:TextSectionUnits`، `Usage:RegenerateUnits` و `Usage:ImageUnits` وزن سهمیه را تعیین می‌کنند. پاسخ rate-limit کوتاه‌مدت (درخواست در دقیقه) مستقل از سهمیه روزانه است.
-- Usage واقعی توکن فقط وقتی provider مقدار `usage` بدهد قابل ثبت است. در نبود داده، مقدار توکن و هزینهٔ پولی را واقعی یا صفر فرض نمی‌کنیم؛ وضعیت هزینه نامعلوم می‌ماند.
+- Usage واقعی توکن فقط وقتی provider مقدار `usage` بدهد قابل ثبت است. در نبود داده، مقدار توکن و هزینهٔ پولی را واقعی یا صفر فرض نمی­کنیم؛ وضعیت هزینه نامعلوم می­ماند.
+- `AiCallMetrics` تنها مسیر اندازهگیری است و شامل `PromptTokens` / `CompletionTokens` / `TotalTokens`، شناسهٔ پایدار `Provider`، مدلی که گیتوی واقعاً پاسخ داده (حتی بعد از failover)، `Attempts`، `DurationMs`، `FinishReason` و `RequestedMaxTokens` است.
+- جدول `UsageEvents` دارای ستونهای `TotalTokens`، `Attempts`، `DurationMs`، `FinishReason`، `RequestedMaxTokens`، `LessonId` و `GenerationJobId` است. مهاجرت `TokenManagementAccounting` فقط ستون اضافه میکند؛ رکوردهای قدیمی با مقدار پیشفرض ۰/NULL باقی میمانند (`MigrationUpgradeTests`).
+- تلاشهای ناموفق **حذف نمیشوند**: با `Succeeded=false`، `Units=0`، توکن و هزینهٔ واقعی و `OutcomeDetail='attempt-failed'` نگه داشته میشوند؛ بنابراین مصرف retryها و خطاها قابل ردیابی است.
+- هزینه فقط از جدول قابلتنظیم `AI:Pricing:Models` (قیمت input/output به میکروواحد برای هر مدل) محاسبه میشود. مدل بدون قیمت، `CostStatus='Unknown'` و `ProviderCostMicros=NULL` میگیرد؛ هرگز صفر جایگزین نمیشود. جدول پیشفرض خالی است تا قیمت ساختگی ثبت نشود.
+- اگر گیتوی با `finish_reason=length` متوقف شود، پیام کوتاهشدن لاگ میشود و یک تلاش محدود با درخواست خروجی فشردهتر انجام میشود؛ سقف خروجی هر بخش از ثابت `MaxOutputTokens` همان Prompt Builder خوانده میشود.
 
 ## Job، lease و تنظیمات
 

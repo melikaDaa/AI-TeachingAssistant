@@ -38,9 +38,11 @@ tmp_out/
 
 ## Local AI and browser tooling
 .opencode/
+!.opencode/
+!.opencode/agents/
+!.opencode/agents/*.md
 .playwright-mcp/
 testsprite_tests/
-opencode.json
 
 ## Windows temporary files
 nul

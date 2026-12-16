@@ -2,6 +2,13 @@
 
 قوانین و زمینه کاری برای هر Agent‌ای که روی این پروژه کار می‌کند. این فایل فقط چیزهایی را ثبت می‌کند که از کد فعلی قابل اثبات هستند.
 
+## دستورالعمل شروع کار برای Agentها
+
+- پیش از هر کار مخزن‌محور، اگر مرتبط بود `docs/project-progress-report-fa.md` را برای آشنایی با هدف پروژه، وضعیت گزارش‌شده، تغییرات در جریان، محدودیت‌ها و ریسک‌های شناخته‌شده بخوان.
+- از گزارش به‌عنوان زمینه و راهنما استفاده کن، نه حقیقت قطعی یا جایگزین بررسی کد: گزارش تاریخ‌دار و snapshot است و ممکن است از زمان تهیه‌اش تغییر کرده باشد. وضعیت جاری را با کد، `git status`، commit هدف و مستندات به‌روز تطبیق بده.
+- اگر موضوع کار با گزارش ارتباطی ندارد، خواندن کامل آن لازم نیست؛ در صورت نیاز فقط بخش‌های مربوط را مرور کن.
+- هنگام تضاد، شواهد revision جاری و درخواست صریح کاربر بر گزارش مقدم‌اند. در گزارش نهایی هر اختلاف مهم با snapshot را ذکر کن.
+
 ## Project
 
 **مدرس‌یار (MadreseAI)** — دستیار هوشمند معلم
@@ -16,15 +23,16 @@ MVP — فعال و قابل دمو. جریان کامل «ساخت درس → �
 
 ## Current Technology Stack
 
-- **.NET 9** — ASP.NET Core Clean Architecture با ۵ پروژه:
+- **.NET 10** — ASP.NET Core Clean Architecture با ۵ پروژه:
   - `src/AI.TeachingAssistant.Domain` — Entityها و Modelهای دامنه
   - `src/AI.TeachingAssistant.Application` — DTOs، سرویس‌ها، Prompt Builderها، اعتبارسنجی خروجی AI
   - `src/AI.TeachingAssistant.Infrastructure` — EF Core/SQLite، Repositoryها، AI Providerها، صف تولید
   - `src/AI.TeachingAssistant.Api` — کنترلرهای REST، middleware خطا، rate limiting
   - `src/AI.TeachingAssistant.Web` — Blazor Server ( SSR + Interactive Server )
 - **Blazor Server** برای UI (فایل `App.razor` رندر ترکیبی `InteractiveServerRenderMode(prerender: true)` را ثبت می‌کند — صفحات اول SSR می‌شوند و بعد وارد Circuit تعاملی می‌شوند)
-- **EF Core 9 + SQLite** (`madreseai.db`)
-- **xUnit** برای تست (`src/AI.TeachingAssistant.Tests` — ۹۴ تست)
+- **EF Core 10 + SQLite** (`madreseai.db`)
+- **Runtime قرارداد پروژه: .NET 10 (LTS)** — ارتقا از .NET 9 در **۱۶ دسامبر ۲۰۲۶** انجام و تأیید شد (build + ۲۳۶ تست + smoke احراز‌هویت‌شده). SDK با `global.json` پین شده (`10.0.100`, `rollForward: latestFeature`) و `dotnet-ef` در `.config/dotnet-tools.json` نسخه ۱۰ است. **بازگشت به .NET 9 مجاز نیست** (پشتیبانی در ۱۰ نوامبر ۲۰۲۶ پایان یافت) و مهاجرت به .NET 11 هم بدون بررسی وضعیت STS انجام نشود.
+- **xUnit** برای تست (`src/AI.TeachingAssistant.Tests` — ۲۳۶ کیس تست)
 - فونت **Vazirmatn** از CDN؛ **بدون** کتابخانه UI ثالث (CSS سفارشی در `src/AI.TeachingAssistant.Web/wwwroot/app.css`)
 
 ## Current Architecture
@@ -58,11 +66,11 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 - **Mock Provider: Available** — پیش‌فرض (`AI_PROVIDER=mock` یا نامشخص)
 - فعال‌سازی xKiro: `AI_PROVIDER=xkiro` + `AI_API_KEY` (یا `XKIRO_API_KEY`)
 - **API Key: فقط Environment Variable / Secret Manager** — هرگز در repo، log یا exception
-- مدل اصلی پیش‌فرض: `stealth/big-pickle`؛ تنظیم‌شده در `Api/appsettings.json` و قابل override با `AI_MODEL`. مدل جایگزین تنظیم‌شده: `mistralai/mistral-large-2512` و قابل override با `AI_FALLBACK_MODEL`.
+- مدل اصلی پیش‌فرض: `z-ai/glm-5.3-flash-free`؛ تنظیم‌شده در `Api/appsettings.json` و قابل override با `AI_MODEL`. مدل جایگزین تنظیم‌شده: `deepseek/deepseek-v4.1-flash-free` و قابل override با `AI_FALLBACK_MODEL`. (مدل‌های قبلی `stealth/big-pickle` و `mistralai/mistral-large-2512` از کاتالوگ xKiro حذف شده‌اند.)
 - مقادیر environment در runtime بر appsettings اولویت دارند؛ `AI_PROVIDER` نیز باید `xkiro` باشد تا درخواست به provider واقعی برود (در غیر این صورت Mock استفاده می‌شود). Fallback تنها برای خطاهای گذرای دسترس‌پذیری و حداکثر یک بار اجرا می‌شود؛ احراز هویت/مدل نامعتبر ممکن است failover نکند.
 - Prompt Builder جدا برای هر بخش در `src/AI.TeachingAssistant.Application/Prompts/`
 - خروجی AI با `AiResponseValidator` اعتبارسنجی می‌شود (۱ retry؛ invalid JSON → تلاش دوم → در صورت شکست Failed)
-- هر builder پرامپت یک `Temperature` اختصاصی دارد (آزمون 0.3؛ طرح/محتوا 0.7؛ فعالیت/پرامپت‌ها 0.8)؛ بعد از هر بخش، زمینه فشرده‌ای از طرح درس/محتوای همان بسته (`SharedLessonContext`) به پرامپت بخش‌های بعدی تزریق می‌شود؛ کنترل خلوص زبان فارسی (نویسه‌های زبان‌های دیگر / لاتین بیرون از «فارسی (English)»؛ اندازه‌های کاغذ مثل A4 مجازند) و retry خطاهای گذرای Provider نیز در `SectionGenerationService` است؛ مصرف توکن واقعی هر فراخوانی از `usage` گیت‌وی خوانده و لاگ می‌شود (`AiResponse.Usage` + خط `Token usage for …`)
+- مصرف توکن واقعی هر فراخوانی از `usage` گیتوی خوانده میشود (`AiResponse.Usage`) و در `UsageEvents` ثبت میشود: `PromptTokens`، `CompletionTokens`، `TotalTokens`، `Attempts`، `DurationMs`، `FinishReason`، `RequestedMaxTokens`، `Provider` و `Model` (مدلی که گیتوی واقعاً سرویس داده، حتی بعد از failover). تلاشهای ناموفق حذف نمیشوند (`Succeeded=false`, `OutcomeDetail=attempt-failed`). هزینه فقط از جدول قابلتنظیم `AI:Pricing:Models` محاسبه و در نبود قیمت `Unknown` ثبت میشود. سقف خروجی هر بخش از `MaxOutputTokens` همان Prompt Builder است. آزمایش کنترلشده xKiro نشان داد `max_tokens` رعایت میشود (۲۰۰۰ → ۲۰۰۰، `finish_reason=length`)؛ علت اعداد تاریخیِ بزرگتر هنوز تأیید نشده است.
 - Regenerate یک بخش، خلاصه‌ی خروجی قبلی را فقط به‌عنوان «مرجع تفاوت» به پرامپت می‌دهد (`RegenerationInfo` + `RegenerationSupport`)، چک تکراریِ سبک دارد (Jaccard ≥0.65 + ≥60٪ خطوط تکراری → یک retry با تأکید تنوع) و وضعیت درس را هنگام رجنیریت به Generating و پس از پایان/شکست به وضعیت درست برمی‌گرداند
 - **RAG: Not implemented**
 
@@ -118,12 +126,16 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 
 - قبل از تغییر، کد موجود را بخوان؛ ساختار موجود را دوباره نساز
 - Current را با Future قاطی نکن؛ چیزهای پیاده‌نشده را پیاده‌شده گزارش نکن
-- بعد از هر تغییر: `dotnet build` + `dotnet test` (۷۳ تست باید سبز شود)
+- بعد از هر تغییر: `dotnet build` + `dotnet test` (۲۳۶ کیس؛ اجرای اخیر پس از ارتقا به .NET 10: ۲۳۶ سبز، ۰ شکست)
+- برای push فقط در صورت درخواست صریح کاربر از ساب‌ایجنت `branch-pusher` استفاده کن؛ مقصد مجاز فعلی `audit/pre-release` است و هرگز به `main` پوش نکن. جزئیات safety در `.opencode/agents/branch-pusher.md` است. اگر شاخه جاری مقصد نیست، خودکار شاخه را عوض نکن و از کاربر بخواه شاخه درست را checkout کند.
 - فلو دمو کامل باید همیشه سالم بماند: Home → ساخت محتوای جدید → فرم → انتخاب محتوا → Generate → مشاهده بسته → ویرایش/کپی/تولید مجدد → درس‌های من → بازگشایی
+- **هدف فریم‌ورک ثابت است:** `TargetFramework` همه پروژه‌ها `net10.0` و همه پکیج‌های Microsoft روی ماژور ۱۰ پین‌شده‌اند (نسخه فعلی `10.0.16`). نسخه شناور (`10.0.*`) یا بازگشت به ماژور ۹ اضافه نکن؛ برای ارتقای پکیج ابتدا شماره دقیق را پین کن.
 
 ## Audit Snapshot
 
 > **Historical snapshot:** بخش زیر ثبت وضعیت زمان ممیزی درج‌شده در آن است؛ مرجع وضعیت جاری نیست. برای واقعیت فعلی از بخش‌های بالاتر و کد همان revision استفاده کنید. متن تاریخی حفظ شده است.
+>
+> **منسوخ‌شده:** مقادیر `.NET 9`، `EF Core 9` و `۷۳ تست` در این snapshot با ارتقای **۱۶ دسامبر ۲۰۲۶** جایگزین شده‌اند؛ وضعیت جاری `.NET 10` / `EF Core 10` / `۲۳۶ کیس تست` است (بخش Current Technology Stack).
 
 ```text
 Audit date: 2026-10-08

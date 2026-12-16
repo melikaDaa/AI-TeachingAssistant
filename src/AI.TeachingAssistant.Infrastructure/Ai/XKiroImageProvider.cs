@@ -76,7 +76,10 @@ public class XKiroImageProvider : IImageProvider
         {
             var jobId = await CreateJobAsync(request.Prompt, timeoutCts.Token);
             var url = await PollUntilReadyAsync(jobId, timeoutCts.Token);
-            return await DownloadAsync(url, timeoutCts.Token);
+            var image = await DownloadAsync(url, timeoutCts.Token);
+            // The current image API response does not expose usage or billing metadata.
+            // Preserve the configured provider/model identity, but leave cost explicitly Unknown.
+            return image with { Provider = "xkiro", Model = _options.Model, Usage = new ImageProviderUsage(ImageCount: 1) };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -33,10 +33,20 @@ public static class DependencyInjection
         if (usageOptions.ReservationLeaseMinutes <= 0) usageOptions.ReservationLeaseMinutes = 120;
         if (usageOptions.ReconciliationIntervalMinutes <= 0) usageOptions.ReconciliationIntervalMinutes = 5;
         if (usageOptions.LeaseHeartbeatSeconds <= 0) usageOptions.LeaseHeartbeatSeconds = 30;
+        if (usageOptions.MaxPromptTokensPerOperation < 0) usageOptions.MaxPromptTokensPerOperation = 0;
+        if (usageOptions.MaxCompletionTokensPerOperation < 0) usageOptions.MaxCompletionTokensPerOperation = 0;
+        if (usageOptions.MaxTotalTokensPerOperation < 0) usageOptions.MaxTotalTokensPerOperation = 0;
+        if (usageOptions.DailyTokenLimit < 0) usageOptions.DailyTokenLimit = 0;
+        if (usageOptions.MonthlyTokenLimit < 0) usageOptions.MonthlyTokenLimit = 0;
         usageOptions.WorkerId = string.IsNullOrWhiteSpace(usageOptions.WorkerId)
             ? $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}"
             : usageOptions.WorkerId;
         services.AddSingleton(usageOptions);
+        // Single configurable price table. Empty by default: unpriced models stay "Unknown".
+        var pricing = new AiPriceCatalog();
+        configuration.GetSection(AiPriceCatalog.SectionName).Bind(pricing);
+        services.AddSingleton(pricing);
+
         services.AddScoped<UsageService>();
         services.AddScoped<IUsageService>(sp => sp.GetRequiredService<UsageService>());
 
@@ -55,12 +65,17 @@ public static class DependencyInjection
         LogApiKeyMetadata(resolvedApiKey);
         aiOptions.BaseUrl = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_BASE_URL"), aiOptions.BaseUrl);
         aiOptions.Model = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_MODEL"), aiOptions.Model);
+        // Pre-call money reservations use the configured model's price when one exists.
+        if (string.IsNullOrWhiteSpace(usageOptions.PricingModel)) usageOptions.PricingModel = aiOptions.Model;
         // Phase 3: optional fallback model (failover OFF unless set).
         aiOptions.FallbackModel = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_FALLBACK_MODEL"), aiOptions.FallbackModel);
         var provider = FirstNonEmpty(
             Environment.GetEnvironmentVariable("AI_PROVIDER"),
             configuration["AI:Provider"],
             "mock");
+        // Persisted alongside token counts so cost can be attributed even after a model failover.
+        aiOptions.ProviderId = FirstNonEmpty(
+            Environment.GetEnvironmentVariable("AI_PROVIDER_ID"), provider, "openai-compatible");
 
         services.AddSingleton(aiOptions);
         // "xkiro" and "openai" both mean: real provider over the OpenAI-compatible client.
@@ -133,6 +148,7 @@ public static class DependencyInjection
         services.AddSingleton<GenerationJobQueue>();
         services.AddSingleton<IGenerationJobQueue>(sp => sp.GetRequiredService<GenerationJobQueue>());
         services.AddHostedService<GenerationJobWorker>();
+        services.AddHostedService<UsageReconciliationWorker>();
 
         return services;
     }

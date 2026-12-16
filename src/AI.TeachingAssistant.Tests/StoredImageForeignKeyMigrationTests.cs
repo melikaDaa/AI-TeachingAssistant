@@ -73,4 +73,34 @@ public sealed class StoredImageForeignKeyMigrationTests
         Assert.Equal(1, reader.GetInt32(3));
         Assert.False(await reader.ReadAsync());
     }
+
+    [Fact]
+    public async Task Image_outcome_migration_adds_zero_default_counts_and_preserves_existing_usage()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261122102851_ImageUsageAccounting");
+        await using (var seed = connection.CreateCommand())
+        {
+            seed.CommandText = """
+                INSERT INTO Teachers (FullName, Level, Grade, Subjects, TeachingStyle, PhoneNumber, Email, PasswordHash, CreatedAt, UpdatedAt, IsActive)
+                VALUES ('teacher', '', '', '', '', NULL, 'counts-migration@example.invalid', 'hash', '2026-01-01', '2026-01-01', 1);
+                INSERT INTO UsageEvents (TeacherId, Operation, RequestKey, Units, PromptTokens, CompletionTokens, ImageCount,
+                    ImageCostStatus, Succeeded, IsReservation, IsRateLimitedRequest, TotalTokens, Attempts, DurationMs,
+                    RequestedMaxTokens, CostStatus, CreatedAtUtc)
+                VALUES (1, 'image', 'old-event', 1, 0, 0, 1, 'Unknown', 1, 0, 0, 0, 0, 0, 0, 'Unknown', '2026-01-01');
+                """;
+            await seed.ExecuteNonQueryAsync();
+        }
+        await migrator.MigrateAsync();
+        await using var verify = connection.CreateCommand();
+        verify.CommandText = "SELECT ImageCount, ImageRequestedCount, ImageGeneratedCount, ImageStoredCount, ImageStorageFailedCount FROM UsageEvents WHERE RequestKey = 'old-event';";
+        await using var reader = await verify.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(1, reader.GetInt32(0));
+        for (var i = 1; i < 5; i++) Assert.Equal(0, reader.GetInt32(i));
+    }
 }

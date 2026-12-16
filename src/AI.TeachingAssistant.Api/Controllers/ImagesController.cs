@@ -20,7 +20,7 @@ public class ImagesController : ControllerBase
         if (image is null) return NotFound();
 
         // Stored bytes are immutable per file name (random id), so they are safe to cache hard.
-        Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+        Response.Headers.CacheControl = "private, no-store";
         return File(image.Data, image.ContentType);
     }
 }

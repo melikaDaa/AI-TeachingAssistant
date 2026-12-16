@@ -3,8 +3,22 @@ namespace AI.TeachingAssistant.Application.Common;
 /// <summary>Request to render one educational image from a text prompt.</summary>
 public sealed record ImageGenerationRequest(string Prompt, string Size = "1024x1024");
 
-/// <summary>Rendered image bytes returned by an image provider.</summary>
-public sealed record GeneratedImage(byte[] Data, string ContentType);
+/// <summary>Provider usage/cost metadata when the image gateway reports it.</summary>
+public sealed record ImageProviderUsage(
+    int ImageCount = 0,
+    int PromptTokens = 0,
+    int CompletionTokens = 0,
+    int TotalTokens = 0,
+    int? ProviderCostMicros = null,
+    string CostStatus = "Unknown");
+
+/// <summary>Rendered image bytes plus only the usage/cost data explicitly reported by the provider.</summary>
+public sealed record GeneratedImage(
+    byte[] Data,
+    string ContentType,
+    string? Provider = null,
+    string? Model = null,
+    ImageProviderUsage? Usage = null);
 
 /// <summary>
 /// Provider-agnostic image-generation abstraction, parallel to <see cref="IAIProvider"/>.

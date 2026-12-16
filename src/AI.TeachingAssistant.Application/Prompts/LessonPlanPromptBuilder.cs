@@ -13,6 +13,13 @@ public static class LessonPlanPromptBuilder
     /// <summary>Moderate creativity (§17) — structured enough, but not rigid.</summary>
     public const double Temperature = 0.7;
 
+    /// <summary>
+    /// Output budget for this section. Provisional value: the gateway honours it, and the
+    /// measured distribution (<c>UsageEvent.RequestedMaxTokens</c> vs actual completion) decides
+    /// the final per-section tuning. Never lower than what the section's schema needs.
+    /// </summary>
+    public const int MaxOutputTokens = 2000;
+
     public static string BuildUserPrompt(GenerationContext ctx)
     {
         var l = ctx.Lesson;
