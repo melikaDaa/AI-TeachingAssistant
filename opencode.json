@@ -1,0 +1,106 @@
+
+{
+  "mcp": {
+    "timeout": {
+      "startup": 120000,
+      "catalog": 120000
+    },
+    "servers": {
+      "testsprite": {
+        "type": "local",
+        "command": [
+          "cmd",
+          "/c",
+          "npx",
+          "-y",
+          "@testsprite/testsprite-mcp@latest"
+        ],
+        "environment": {
+          "API_KEY": "{env:TESTSPRITE_API_KEY}"
+        },
+        "enabled": true
+      },
+      "playwright": {
+        "type": "local",
+        "command": [
+          "cmd",
+          "/c",
+          "npx",
+          "-y",
+          "@playwright/mcp@latest",
+          "--headless"
+        ],
+        "enabled": true,
+        "timeout": 60000
+      }
+    }
+  },
+  "default_agent": "madreseyar-orchestrator",
+  "agents": {
+    "madreseyar-orchestrator": {
+      "mode": "primary",
+      "description": "Orchestrates Madreseyar project audits and development tasks by coordinating specialized agents.",
+      "permissions": {
+        "subagent": {
+          "*": "deny",
+          "backend-auditor": "allow",
+          "database-auditor": "allow",
+          "frontend-auditor": "allow",
+          "architecture-auditor": "allow",
+          "qa-auditor": "allow",
+          "branch-pusher": "allow"
+        },
+        "edit": "ask",
+        "shell": "ask"
+      }
+    },
+    "backend-auditor": {
+      "mode": "subagent",
+      "description": "Audits the Madreseyar .NET backend, APIs, services, validation and error handling.",
+      "permissions": {
+        "edit": "deny",
+        "shell": "ask"
+      }
+    },
+    "database-auditor": {
+      "mode": "subagent",
+      "description": "Audits SQLite, Entity Framework Core, database schema, migrations and entity mappings.",
+      "permissions": {
+        "edit": "deny",
+        "shell": "ask"
+      }
+    },
+    "frontend-auditor": {
+      "mode": "subagent",
+      "description": "Audits the Madreseyar Blazor frontend, forms, API integration and user experience.",
+      "permissions": {
+        "edit": "deny",
+        "shell": "ask"
+      }
+    },
+    "architecture-auditor": {
+      "mode": "subagent",
+      "description": "Audits the overall Madreseyar architecture, dependencies, integration and data flow.",
+      "permissions": {
+        "edit": "deny",
+        "shell": "ask"
+      }
+    },
+    "qa-auditor": {
+      "mode": "subagent",
+      "description": "Audits Madreseyar quality and plans or performs approved non-destructive tests.",
+      "permissions": {
+        "edit": "deny",
+        "shell": "ask"
+      }
+    },
+    "branch-pusher": {
+      "mode": "subagent",
+      "description": "Safely publishes reviewed Madreseyar changes to audit/pre-release only; never pushes to main.",
+      "permissions": {
+        "edit": "ask",
+        "shell": "ask"
+      }
+    }
+  }
+}
