@@ -5,6 +5,8 @@ using AI.TeachingAssistant.Application.Ai;
 using AI.TeachingAssistant.Application.Common;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
 
 namespace AI.TeachingAssistant.Infrastructure.Ai;
 
@@ -15,11 +17,11 @@ public sealed class OpenAiCompatibleOptions
 
     public string ApiKey { get; set; } = string.Empty;
     public string BaseUrl { get; set; } = "https://api.xkiro.com/v1";
-    public string Model { get; set; } = "z-ai/glm-5.3-flash-free";  // vendor/model — must exist in the gateway catalog
+    public string Model { get; set; } = "qwen/qwen3.8-max:free";  // vendor/model — must exist in the gateway catalog
 
     /// <summary>
     /// Phase 3 controlled failover: used ONLY when the primary model fails with a transient
-    /// availability error (timeout / network / 429 / 5xx). Same request contract, one bounded
+    /// availability error (timeout / network / 5xx). Same request contract, one bounded
     /// attempt, never for auth/parse/empty failures. Empty (default) = failover disabled.
     /// </summary>
     public string FallbackModel { get; set; } = string.Empty;
@@ -41,15 +43,20 @@ public sealed class OpenAiCompatibleOptions
 /// </summary>
 public class OpenAiCompatibleProvider : IAIProvider
 {
+    private static readonly ConcurrentDictionary<string, FailureWindow> FailureWindows = new(StringComparer.Ordinal);
     private readonly HttpClient _http;
     private readonly OpenAiCompatibleOptions _options;
     private readonly ILogger<OpenAiCompatibleProvider>? _logger;
+    private readonly Func<DateTimeOffset> _utcNow;
+    private readonly FailureWindow? _failureWindow;
 
-    public OpenAiCompatibleProvider(HttpClient http, OpenAiCompatibleOptions options, ILogger<OpenAiCompatibleProvider>? logger = null)
+    public OpenAiCompatibleProvider(HttpClient http, OpenAiCompatibleOptions options, ILogger<OpenAiCompatibleProvider>? logger = null, Func<DateTimeOffset>? utcNow = null, FailureWindow? failureWindow = null)
     {
         _http = http;
         _options = options;
         _logger = logger;
+        _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
+        _failureWindow = failureWindow;
     }
 
     public string Name => $"OpenAI-compatible ({_options.Model})";
@@ -61,16 +68,22 @@ public class OpenAiCompatibleProvider : IAIProvider
         if (string.IsNullOrWhiteSpace(_options.ApiKey))
             throw new AiProviderException("کلید دسترسی سرویس هوش مصنوعی تنظیم نشده است.");
 
+        // Avoid retaining raw endpoint/model strings indefinitely in the process-wide state map.
+        var key = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"{_options.BaseUrl.TrimEnd('/')}|{_options.Model}")));
+        var window = _failureWindow ?? FailureWindows.GetOrAdd(key, _ => new FailureWindow());
+        var fallbackEligible = window.IsOpen(_utcNow());
         try
         {
             return await CompleteWithModelAsync(_options.Model, request, cancellationToken);
         }
-        catch (AiProviderException ex) when (ex.IsTransient && CanFallback)
+        catch (AiProviderException ex) when (IsQualifyingFailure(ex))
         {
-            // Phase 3 controlled failover: ONLY for genuine transient availability failures
-            // (timeout / network / 429 / 5xx), ONLY once, with the SAME request contract —
-            // the only difference between primary and fallback attempts is the model.
-            // Auth, missing-key, parse and empty-content failures are deterministic and never fail over.
+            window.RecordFailure(_utcNow());
+            if (!CanFallback || (!fallbackEligible && !window.IsOpen(_utcNow()))) throw;
+            // Controlled failover only after five network/timeout/5xx failures in ten minutes;
+            // 429, caller cancellation and deterministic failures are excluded. One same-request
+            // attempt is made against the configured secondary xKiro model — never Mock.
             _logger?.LogWarning(
                 "AI failover: primary model {Primary} failed ({Category}); retrying once via fallback model {Fallback}",
                 _options.Model,
@@ -78,6 +91,19 @@ public class OpenAiCompatibleProvider : IAIProvider
                 _options.FallbackModel);
             return await CompleteWithModelAsync(_options.FallbackModel, request, cancellationToken);
         }
+    }
+
+    private static bool IsQualifyingFailure(AiProviderException ex) => ex.FailureKind is
+        AiProviderFailureKind.Network or AiProviderFailureKind.Timeout or AiProviderFailureKind.Server;
+
+    public sealed class FailureWindow
+    {
+        private readonly object _gate = new();
+        private readonly Queue<DateTimeOffset> _failures = new();
+        public bool IsOpen(DateTimeOffset now) { lock (_gate) { Prune(now); return _failures.Count >= 5; } }
+        public void RecordFailure(DateTimeOffset now) { lock (_gate) { Prune(now); _failures.Enqueue(now); } }
+        public int Count(DateTimeOffset now) { lock (_gate) { Prune(now); return _failures.Count; } }
+        private void Prune(DateTimeOffset now) { while (_failures.Count > 0 && now - _failures.Peek() >= TimeSpan.FromMinutes(10)) _failures.Dequeue(); }
     }
 
     private bool CanFallback =>
@@ -153,12 +179,12 @@ public class OpenAiCompatibleProvider : IAIProvider
         {
             _logger?.LogWarning("AI timeout during SendAsync for model {Model}; sendState={SendState}", model,
                 sendStarted ? "send-started-no-response" : "before-send");
-            throw new AiProviderException("پاسخ سرویس هوش مصنوعی بیش از حد طول کشید.", isTransient: true);
+            throw new AiProviderException("پاسخ سرویس هوش مصنوعی بیش از حد طول کشید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
         }
         catch (HttpRequestException ex)
         {
             LogDiagnosticException(ex, "SendAsync", model, sendStarted ? "send-started-no-response" : "before-send");
-            throw new AiProviderException("ارتباط با سرویس هوش مصنوعی برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            throw new AiProviderException("ارتباط با سرویس هوش مصنوعی برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Network);
         }
         catch (Exception ex)
         {
@@ -182,7 +208,7 @@ public class OpenAiCompatibleProvider : IAIProvider
         if ((int)response.StatusCode == 429)
         {
             _logger?.LogWarning("AI HTTP response rate limited: status={Status} contentType={ContentType}", (int)response.StatusCode, responseContentType);
-            throw new AiProviderException("تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true);
+            throw new AiProviderException("تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.RateLimited);
         }
         if (!response.IsSuccessStatusCode)
         {
@@ -195,7 +221,8 @@ public class OpenAiCompatibleProvider : IAIProvider
             // server-side failures qualify for the configured fallback/retry path.
             throw new AiProviderException(
                 "سرویس هوش مصنوعی در پاسخ‌دهی به مشکل خورد. لطفاً دوباره تلاش کنید.",
-                isTransient: (int)response.StatusCode >= 500);
+                isTransient: (int)response.StatusCode >= 500,
+                failureKind: (int)response.StatusCode >= 500 ? AiProviderFailureKind.Server : AiProviderFailureKind.Other);
         }
 
         ChatResponse? payload;

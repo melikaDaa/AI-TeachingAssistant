@@ -37,10 +37,14 @@ public sealed record AiResponse(
 public class AiProviderException : Exception
 {
     public bool IsTransient { get; }
+    public AiProviderFailureKind FailureKind { get; }
 
-    public AiProviderException(string message, Exception? inner = null, bool isTransient = false)
-        : base(message, inner) => IsTransient = isTransient;
+    public AiProviderException(string message, Exception? inner = null, bool isTransient = false,
+        AiProviderFailureKind failureKind = AiProviderFailureKind.Other)
+        : base(message, inner) { IsTransient = isTransient; FailureKind = failureKind; }
 }
+
+public enum AiProviderFailureKind { Other, Network, Timeout, Server, RateLimited }
 
 /// <summary>
 /// Provider-agnostic AI abstraction. The application only ever talks to this interface, so the

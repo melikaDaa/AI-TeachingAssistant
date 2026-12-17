@@ -97,7 +97,7 @@ public class OpenAiCompatibleProviderTests
     private static HttpResponseMessage Status(HttpStatusCode code) =>
         new(code) { Content = new StringContent("{}") };
 
-    private static OpenAiCompatibleProvider Provider(HttpMessageHandler handler, string? fallback = null) => new(
+    private static OpenAiCompatibleProvider Provider(HttpMessageHandler handler, string? fallback = null, OpenAiCompatibleProvider.FailureWindow? window = null) => new(
         new HttpClient(handler) { BaseAddress = new Uri("https://gateway.test/v1/") },
         new OpenAiCompatibleOptions
         {
@@ -106,7 +106,8 @@ public class OpenAiCompatibleProviderTests
             FallbackModel = fallback ?? string.Empty,
             TimeoutSeconds = 10,
         },
-        NullLogger<OpenAiCompatibleProvider>.Instance);
+        NullLogger<OpenAiCompatibleProvider>.Instance,
+        failureWindow: window ?? new OpenAiCompatibleProvider.FailureWindow());
 
     private sealed record SeenRequest(string Model, double Temperature, int MaxTokens, int MessageCount);
 
@@ -182,7 +183,10 @@ public class OpenAiCompatibleProviderTests
     public async Task PrimaryTimeout_FallsOverOnceToFallback()
     {
         var handler = new TimeoutThenOkHandler();
-        var result = await Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u"));
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
+        var provider = Provider(handler, "fallback-model", window);
+        var result = await provider.CompleteAsync(new AiRequest("s", "u"));
 
         Assert.Equal("{\"learningObjectives\":[\"x\"]}", result.Content);
         Assert.Equal(2, handler.RequestBodies.Count);
@@ -194,7 +198,10 @@ public class OpenAiCompatibleProviderTests
     public async Task Primary503_ServiceUnavailable_FallsOverOnceToFallback()
     {
         var handler = new QueueHandler(Status(HttpStatusCode.ServiceUnavailable), Ok());
-        var result = await Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u"));
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
+        var provider = Provider(handler, "fallback-model", window);
+        var result = await provider.CompleteAsync(new AiRequest("s", "u"));
 
         Assert.Equal("{\"learningObjectives\":[\"x\"]}", result.Content);
         Assert.Equal(2, handler.RequestBodies.Count);
@@ -206,7 +213,10 @@ public class OpenAiCompatibleProviderTests
     {
         var handler = new QueueHandler(Status(HttpStatusCode.InternalServerError), Ok());
         var request = new AiRequest("system prompt", "user prompt", MaxTokens: 1500, Temperature: 0.35);
-        var result = await Provider(handler, fallback: "fallback-model").CompleteAsync(request);
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
+        var provider = Provider(handler, "fallback-model", window);
+        var result = await provider.CompleteAsync(request);
 
         Assert.Equal("{\"learningObjectives\":[\"x\"]}", result.Content);
 
@@ -223,20 +233,56 @@ public class OpenAiCompatibleProviderTests
     }
 
     [Fact]
-    public async Task Primary429_RateLimit_FallsOverOnceBounded()
+    public async Task Primary429_RateLimit_DoesNotFallbackOrCount()
     {
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        var now = DateTimeOffset.UtcNow;
+        for (var i = 0; i < 4; i++) window.RecordFailure(now);
         var handler = new QueueHandler(Status(HttpStatusCode.TooManyRequests), Ok());
-        var result = await Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u"));
+        var ex = await Assert.ThrowsAsync<AiProviderException>(() => Provider(handler, "fallback-model", window).CompleteAsync(new AiRequest("s", "u")));
+        Assert.True(ex.IsTransient);
+        Assert.Single(handler.RequestBodies);
+        Assert.Equal(4, window.Count(now));
+    }
 
-        Assert.Equal("{\"learningObjectives\":[\"x\"]}", result.Content);
-        Assert.Equal(2, handler.RequestBodies.Count);
+    [Fact]
+    public async Task FourFailuresDoNotFallback_ButFifthAndLaterRequestsUseSecondaryAfterPrimaryFailure()
+    {
+        var responses = Enumerable.Repeat(Status(HttpStatusCode.ServiceUnavailable), 4)
+            .Concat(new[] { Status(HttpStatusCode.ServiceUnavailable), Ok(), Status(HttpStatusCode.ServiceUnavailable), Ok() })
+            .ToArray();
+        var handler = new QueueHandler(responses);
+        var provider = Provider(handler, fallback: "fallback-model");
+        for (var i = 0; i < 4; i++)
+            await Assert.ThrowsAsync<AiProviderException>(() => provider.CompleteAsync(new AiRequest("s", "u")));
+        Assert.Equal(4, handler.RequestBodies.Count);
+
+        var fifth = await provider.CompleteAsync(new AiRequest("s", "u"));
+        Assert.NotNull(fifth);
+        Assert.Equal("fallback-model", ParseRequest(handler.RequestBodies[5]).Model);
+
+        await provider.CompleteAsync(new AiRequest("s", "u"));
+        Assert.Equal("primary-model", ParseRequest(handler.RequestBodies[6]).Model);
+        Assert.Equal("fallback-model", ParseRequest(handler.RequestBodies[7]).Model);
+    }
+
+    [Fact]
+    public void FailureWindow_ExpiresAtTenMinutes()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 5; i++) window.RecordFailure(now);
+        Assert.True(window.IsOpen(now.AddMinutes(9).AddSeconds(59)));
+        Assert.False(window.IsOpen(now.AddMinutes(10)));
     }
 
     [Fact]
     public async Task FallbackResponse_UsageIsReported()
     {
         var handler = new QueueHandler(Status(HttpStatusCode.InternalServerError), Ok(PayloadWithUsage));
-        var result = await Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u"));
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
+        var result = await Provider(handler, "fallback-model", window).CompleteAsync(new AiRequest("s", "u"));
 
         Assert.NotNull(result.Usage);
         Assert.Equal(812, result.Usage.PromptTokens);
@@ -315,8 +361,10 @@ public class OpenAiCompatibleProviderTests
     public async Task BothAttemptsFail_ControlledFailureNoLoop()
     {
         var handler = new QueueHandler(Status(HttpStatusCode.InternalServerError), Status(HttpStatusCode.InternalServerError));
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
         var ex = await Assert.ThrowsAsync<AiProviderException>(
-            () => Provider(handler, fallback: "fallback-model").CompleteAsync(new AiRequest("s", "u")));
+            () => Provider(handler, "fallback-model", window).CompleteAsync(new AiRequest("s", "u")));
 
         Assert.True(ex.IsTransient);
         Assert.Equal(2, handler.RequestBodies.Count); // one primary + one fallback, nothing more

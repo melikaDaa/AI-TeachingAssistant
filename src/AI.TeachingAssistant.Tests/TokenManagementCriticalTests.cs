@@ -33,7 +33,8 @@ public sealed class TokenManagementCriticalTests
                 ApiKey = "test-key", Model = "configured-model", ProviderId = "xkiro",
                 MaxTokens = 3000, TimeoutSeconds = 10,
             },
-            NullLogger<OpenAiCompatibleProvider>.Instance);
+            NullLogger<OpenAiCompatibleProvider>.Instance,
+            failureWindow: new OpenAiCompatibleProvider.FailureWindow());
 
         var response = await provider.CompleteAsync(new AiRequest("s", "u", MaxTokens: 2000));
 
@@ -61,12 +62,20 @@ public sealed class TokenManagementCriticalTests
                 ApiKey = "test-key", Model = "primary-model", FallbackModel = "fallback-model",
                 ProviderId = "xkiro", TimeoutSeconds = 10,
             },
-            NullLogger<OpenAiCompatibleProvider>.Instance);
+            NullLogger<OpenAiCompatibleProvider>.Instance,
+            failureWindow: SeedFailureWindow());
 
         var response = await provider.CompleteAsync(new AiRequest("s", "u"));
 
         Assert.Equal("fallback-served-model", response.Model);
         Assert.Equal("xkiro", response.Provider);
+    }
+
+    private static OpenAiCompatibleProvider.FailureWindow SeedFailureWindow()
+    {
+        var window = new OpenAiCompatibleProvider.FailureWindow();
+        for (var i = 0; i < 4; i++) window.RecordFailure(DateTimeOffset.UtcNow);
+        return window;
     }
 
     // ---------- CR3: truncation triggers one bounded retry; metrics survive failure ----------

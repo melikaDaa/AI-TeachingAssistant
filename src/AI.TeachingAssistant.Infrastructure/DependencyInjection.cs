@@ -50,7 +50,7 @@ public static class DependencyInjection
         services.AddScoped<UsageService>();
         services.AddScoped<IUsageService>(sp => sp.GetRequiredService<UsageService>());
 
-        // ---------- AI provider (mock by default; xKiro via OpenAI-compatible API) ----------
+        // ---------- AI provider (xKiro is mandatory outside development) ----------
         var aiOptions = new OpenAiCompatibleOptions();
         configuration.GetSection(OpenAiCompatibleOptions.SectionName).Bind(aiOptions);
 
@@ -72,16 +72,20 @@ public static class DependencyInjection
         var provider = FirstNonEmpty(
             Environment.GetEnvironmentVariable("AI_PROVIDER"),
             configuration["AI:Provider"],
-            "mock");
+            isDevelopment ? "mock" : "xkiro");
+        if (!isDevelopment && !provider.Equals("xkiro", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Production requires AI_PROVIDER=xkiro; mock and other providers are forbidden.");
+        if (!isDevelopment && string.IsNullOrWhiteSpace(aiOptions.ApiKey))
+            throw new InvalidOperationException("Production requires AI_API_KEY or XKIRO_API_KEY to be configured.");
         // Persisted alongside token counts so cost can be attributed even after a model failover.
         aiOptions.ProviderId = FirstNonEmpty(
             Environment.GetEnvironmentVariable("AI_PROVIDER_ID"), provider, "openai-compatible");
 
         services.AddSingleton(aiOptions);
         // "xkiro" and "openai" both mean: real provider over the OpenAI-compatible client.
-        // Anything else (incl. "mock") stays on the offline mock so development needs no key.
+        // Mock is an explicit development-only choice. Invalid production providers fail fast.
         if (provider.Equals("xkiro", StringComparison.OrdinalIgnoreCase) ||
-            provider.Equals("openai", StringComparison.OrdinalIgnoreCase))
+            (isDevelopment && provider.Equals("openai", StringComparison.OrdinalIgnoreCase)))
         {
             // The real provider needs its BaseUrl (config/env) wired onto the HttpClient —
             // chat/completions is called as a relative URI against this base address.
@@ -94,9 +98,13 @@ public static class DependencyInjection
                 http.Timeout = TimeSpan.FromSeconds(opts.TimeoutSeconds);
             });
         }
-        else
+        else if (provider.Equals("mock", StringComparison.OrdinalIgnoreCase) && isDevelopment)
         {
             services.AddSingleton<IAIProvider, MockAIProvider>();
+        }
+        else
+        {
+            throw new InvalidOperationException($"AI provider '{provider}' is not allowed. Configure xkiro.");
         }
 
         // ---------- Image generation (OFF by default; xKiro free model when enabled) ----------

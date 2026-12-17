@@ -30,13 +30,13 @@ The database and image paths are configurable through `ConnectionStrings__Defaul
 
 The application reads these environment variables (exact names are significant):
 
-- `AI_PROVIDER=xkiro` to select the OpenAI-compatible real text provider (`openai` is also supported).
+- Production requires `AI_PROVIDER=xkiro`; other providers are rejected at startup.
 - `AI_API_KEY` or `XKIRO_API_KEY` for the text-provider secret. Keep it only in Liara's secret/environment settings.
-- Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `z-ai/glm-5.3-flash-free`), `AI_FALLBACK_MODEL` (appsettings default: `deepseek/deepseek-v4.1-flash-free`). Environment variables override appsettings. Set `AI_PROVIDER=xkiro` and configure `AI_API_KEY` (or `XKIRO_API_KEY`) to use the real xKiro provider; otherwise the application uses the mock provider. Confirm model availability and account access in the current xKiro catalog.
-- Optional image generation: `AI_IMAGE_PROVIDER=xkiro`, `AI_IMAGE_API_KEY` (falls back to the text key), `AI_IMAGE_BASE_URL`, `AI_IMAGE_MODEL`, `AI_IMAGE_SIZE`, and `AI_IMAGE_STORAGE_ROOT`.
+- Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `qwen/qwen3.8-max:free`), `AI_FALLBACK_MODEL` (appsettings default: `qwen/qwen3.5-plus:free`). Environment variables override appsettings. Production startup requires `AI_PROVIDER=xkiro` and `AI_API_KEY` (or `XKIRO_API_KEY`); there is no production Mock fallback. Confirm model availability and account access in the current xKiro catalog.
+- Image generation is a separate asynchronous image API, configured with `AI_IMAGE_PROVIDER=xkiro` (currently enabled in appsettings), `AI_IMAGE_API_KEY` (falls back to the resolved text key), `AI_IMAGE_BASE_URL`, `AI_IMAGE_MODEL` (current appsettings model: `sensenova/sensenova-u1.5-lite`), `AI_IMAGE_SIZE`, and `AI_IMAGE_STORAGE_ROOT`. Image rendering has no fallback model; verify that the configured image model is available to the account and supported by the image endpoint.
 - Database: `ConnectionStrings__Default`.
 
-Text generation defaults to the mock provider and image generation defaults to disabled. Therefore, if real text AI is intended, explicitly set `AI_PROVIDER=xkiro` plus a secret key; do not infer provider activation from having configured a key. No credential should be placed in source, Docker build arguments, committed appsettings, or frontend configuration.
+Text generation uses xKiro in production and fails startup if xKiro or its key is missing. Mock is available only in Development when explicitly selected. Image generation defaults are controlled separately. No credential should be placed in source, Docker build arguments, committed appsettings, or frontend configuration.
 
 ## Health and diagnostics
 
@@ -82,3 +82,8 @@ The projects and Docker stages target .NET 10. Microsoft's support policy lists 
 ## بررسی عملیاتی
 
 Jobهای `Failed` و reservationهای منقضی را در DB بررسی کنید. اگر Job بعد از provider-call و قبل از ذخیره نتیجه crash کند، وضعیت نتیجهٔ خارجی نامعلوم است؛ هزینه یا موفقیت را صفر/واقعی فرض نکنید. سهمیهٔ تصویر نیز واحد policy است و هزینهٔ واقعی Provider محسوب نمی‌شود.
+# Production AI provider policy
+
+Production startup requires `AI_PROVIDER=xkiro` and a non-empty `AI_API_KEY` (or `XKIRO_API_KEY`). Startup fails fast when either is missing or another provider—including Mock or OpenAI—is selected. Mock is available only in Development and must be explicitly selected with `AI_PROVIDER=mock`.
+
+The OpenAI-compatible provider keeps a process-wide rolling ten-minute count per primary endpoint/model. Only primary network errors, provider timeouts, and HTTP 5xx count; caller cancellation and HTTP 429 do not. Beginning with the fifth qualifying failure, that same request attempts the primary first and makes at most one fallback attempt if the primary fails qualifying. Later requests continue primary-first while five qualifying failures remain in the rolling window. Success does not clear recorded failures; entries expire after ten minutes.

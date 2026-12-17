@@ -33,13 +33,18 @@ Configuration comes from environment variables; never commit secrets:
 ```bash
 AI_PROVIDER=xkiro           # default: mock; `openai` is also accepted
 AI_API_KEY=<secret>         # or XKIRO_API_KEY
-# Optional: AI_BASE_URL, AI_MODEL (default: z-ai/glm-5.3-flash-free), AI_FALLBACK_MODEL (default: deepseek/deepseek-v4.1-flash-free)
+# Optional: AI_BASE_URL, AI_MODEL (appsettings: qwen/qwen3.8-max:free), AI_FALLBACK_MODEL (appsettings: qwen/qwen3.5-plus:free)
+# Optional image rendering: AI_IMAGE_PROVIDER=xkiro (same text key reused if AI_IMAGE_API_KEY is unset), AI_IMAGE_MODEL (appsettings: sensenova/sensenova-u1.5-lite)
 # To use xKiro rather than the default mock provider, set AI_PROVIDER=xkiro and provide AI_API_KEY (or XKIRO_API_KEY).
 ```
 
-The configured default Base URL, model, and optional fallback are in
+The configured Base URL, text model, and fallback are in
 `src/AI.TeachingAssistant.Api/appsettings.json`. A fallback is used only when
-configured and the primary provider call fails transiently.
+configured and five network, timeout, or 5xx failures occur in a rolling ten-minute window; 429 does not count. In production, xKiro is mandatory and an invalid provider/key fails startup instead of selecting Mock. Image rendering uses
+a separate image-generation endpoint/model; its current configured provider is
+xKiro and model is `sensenova/sensenova-u1.5-lite`. The same text API key is reused
+unless `AI_IMAGE_API_KEY` is separately configured. Confirm model availability
+and account access in the current xKiro catalog.
 
 ## Architecture
 

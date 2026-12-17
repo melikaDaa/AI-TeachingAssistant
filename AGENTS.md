@@ -63,11 +63,12 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 ```
 
 - **AI Provider: xKiro** از طریق OpenAI-compatible API (`/chat/completions`)
-- **Mock Provider: Available** — پیش‌فرض (`AI_PROVIDER=mock` یا نامشخص)
+- **Mock Provider: Development only** — در Production provider باید صریحاً `AI_PROVIDER=xkiro` باشد؛ انتخاب نامعتبر یا نبود کلید باید startup را متوقف کند.
 - فعال‌سازی xKiro: `AI_PROVIDER=xkiro` + `AI_API_KEY` (یا `XKIRO_API_KEY`)
 - **API Key: فقط Environment Variable / Secret Manager** — هرگز در repo، log یا exception
-- مدل اصلی پیش‌فرض: `z-ai/glm-5.3-flash-free`؛ تنظیم‌شده در `Api/appsettings.json` و قابل override با `AI_MODEL`. مدل جایگزین تنظیم‌شده: `deepseek/deepseek-v4.1-flash-free` و قابل override با `AI_FALLBACK_MODEL`. (مدل‌های قبلی `stealth/big-pickle` و `mistralai/mistral-large-2512` از کاتالوگ xKiro حذف شده‌اند.)
-- مقادیر environment در runtime بر appsettings اولویت دارند؛ `AI_PROVIDER` نیز باید `xkiro` باشد تا درخواست به provider واقعی برود (در غیر این صورت Mock استفاده می‌شود). Fallback تنها برای خطاهای گذرای دسترس‌پذیری و حداکثر یک بار اجرا می‌شود؛ احراز هویت/مدل نامعتبر ممکن است failover نکند.
+- مدل اصلی متن: `qwen/qwen3.8-max:free`؛ مدل جایگزین: `qwen/qwen3.5-plus:free`. Fallback فقط پس از ۵ خطای شبکه/timeout/5xx در پنجرهٔ لغزان ۱۰ دقیقه فعال است؛ 429 شمرده نمی‌شود. دسترسی مدل‌ها باید در کاتالوگ/حساب جاری xKiro تأیید شود.
+- تولید تصویر جدا از مدل متن است: provider با `ImageGeneration:Provider` یا `AI_IMAGE_PROVIDER=xkiro` فعال می‌شود؛ مدل تنظیم‌شده `sensenova/sensenova-u1.5-lite` است و در صورت نبود کلید جداگانه، کلید متنی به‌عنوان کلید تصویر استفاده می‌شود. برای تصویر fallback پیاده‌سازی نشده است.
+- مقادیر environment در runtime بر appsettings اولویت دارند؛ در Production مقدار مؤثر `AI_PROVIDER` باید `xkiro` باشد؛ مقدار دیگر به‌جای Mock باعث fail-fast می‌شود. در صورت رسیدن شمارنده به آستانه، هر درخواست primary را ابتدا امتحان می‌کند و تنها در خطای واجد شرایط یک بار به مدل دوم می‌رود.
 - Prompt Builder جدا برای هر بخش در `src/AI.TeachingAssistant.Application/Prompts/`
 - خروجی AI با `AiResponseValidator` اعتبارسنجی می‌شود (۱ retry؛ invalid JSON → تلاش دوم → در صورت شکست Failed)
 - مصرف توکن واقعی هر فراخوانی از `usage` گیتوی خوانده میشود (`AiResponse.Usage`) و در `UsageEvents` ثبت میشود: `PromptTokens`، `CompletionTokens`، `TotalTokens`، `Attempts`، `DurationMs`، `FinishReason`، `RequestedMaxTokens`، `Provider` و `Model` (مدلی که گیتوی واقعاً سرویس داده، حتی بعد از failover). تلاشهای ناموفق حذف نمیشوند (`Succeeded=false`, `OutcomeDetail=attempt-failed`). هزینه فقط از جدول قابلتنظیم `AI:Pricing:Models` محاسبه و در نبود قیمت `Unknown` ثبت میشود. سقف خروجی هر بخش از `MaxOutputTokens` همان Prompt Builder است. آزمایش کنترلشده xKiro نشان داد `max_tokens` رعایت میشود (۲۰۰۰ → ۲۰۰۰، `finish_reason=length`)؛ علت اعداد تاریخیِ بزرگتر هنوز تأیید نشده است.

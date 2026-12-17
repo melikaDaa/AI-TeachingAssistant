@@ -78,7 +78,7 @@
 | GET | `/health/live` | liveness فرایند |
 
 مسیرهای lesson/teacher/usage به هویت معلم احراز‌شده محدودند. `GET /api/images/{fileName}` عمومی است؛ هر دارنده URL معتبر تصویر می‌تواند آن را دریافت کند.
-فایل‌های تصویر در `App_Data/generated-images` زیر application base directory ذخیره می‌شوند، مگر آنکه `AI_IMAGE_STORAGE_ROOT` تعیین شود. تولید تصویر نیز پیش‌فرض خاموش است و به تنظیمات provider/کلید نیاز دارد.
+فایل‌های تصویر در `App_Data/generated-images` زیر application base directory ذخیره می‌شوند، مگر آنکه `AI_IMAGE_STORAGE_ROOT` تعیین شود. تولید تصویر نیز پیش‌فرض خاموش است و به تنظیمات provider/کلید نیاز دارد. پروژه Web فایل `appsettings.json` ندارد و بخش `ImageGeneration` در `appsettings.json` پروژه Api به آن نمیرسد؛ برای فعالسازی محلی باید `AI_IMAGE_PROVIDER=xkiro` تنظیم شود (کلید از `XKIRO_API_KEY` یا `AI_API_KEY` خوانده میشود).
 
 Swagger در entry point مستقل Api فقط در Development فعال است (`Api/Program.cs`); در Web host یکپارچه ثبت نشده. API مستقل در کد وجود دارد، اما این سند آن را مسیر deploy رسمی اعلام نمی‌کند.
 
@@ -126,7 +126,7 @@ OpenAiCompatibleProvider                Infrastructure/Ai/OpenAiCompatibleProvid
   - فعال‌سازی: AI_PROVIDER=xkiro (یا openai) — پیش‌فرض امن mock است
   - ApiKey فقط از env/secret: AI_API_KEY یا XKIRO_API_KEY — هرگز در repo/log/exception نیست
   - خطاهای فارسی استاندارد: کلید تنظیم نشده / احراز هویت ناموفق / rate limit / timeout
-  - Model پیش‌فرض/configured: z-ai/glm-5.3-flash-free (قابل override با AI_MODEL؛ شناسه باید در کاتالوگ xKiro موجود و برای حساب قابل استفاده باشد)
+  - Model پیش‌فرض/configured: qwen/qwen3.8-max:free (قابل override با AI_MODEL؛ شناسه باید در کاتالوگ xKiro موجود و برای حساب قابل استفاده باشد)
 ```
 
 وضعیت اتصال (بروزرسانی Step 3):
@@ -136,15 +136,15 @@ Real AI Provider: Implemented — xKiro (OpenAI-compatible)
 Base URL:         https://api.xkiro.com/v1
 Provider:         xKiro
 Authentication:   API Key via environment variable (AI_API_KEY یا XKIRO_API_KEY)
-Model:            z-ai/glm-5.3-flash-free (قابل override با AI_MODEL؛ مقدار environment بر appsettings اولویت دارد)
-Fallback:         deepseek/deepseek-v4.1-flash-free (قابل override با AI_FALLBACK_MODEL؛ فقط برای خطاهای transient)
+Model:            qwen/qwen3.8-max:free (قابل override با AI_MODEL؛ مقدار environment بر appsettings اولویت دارد)
+Fallback:         qwen/qwen3.5-plus:free (قابل override با AI_FALLBACK_MODEL؛ فقط برای خطاهای transient)
 Mock Provider:    Available (پیش‌فرض؛ مقدار AI_PROVIDER باید xkiro/openai باشد تا provider واقعی فعال شود)
 RAG:              Not implemented
 ```
 
-- **Prompt Builders و generation:** جزئیات prompt، اعتبارسنجی فارسی، اندازه‌گیری token و retry در `SectionGenerationService` و builderهای Application پیاده‌سازی شده‌اند. مدل اصلی تنظیم‌شده `z-ai/glm-5.3-flash-free` و fallback `deepseek/deepseek-v4.1-flash-free` هستند (قابل override با `AI_MODEL` و `AI_FALLBACK_MODEL`). fallback حداکثر یک بار و تنها برای خطاهای گذرا اجرا می‌شود؛ خطای احراز هویت یا شناسه نامعتبر الزاماً failover نمی‌کند. موجودبودن مدل و مجوز حساب باید در کاتالوگ/runtime xKiro تأیید شود.
+- **Prompt Builders و generation:** جزئیات prompt، اعتبارسنجی فارسی، اندازه‌گیری token و retry در `SectionGenerationService` و builderهای Application پیاده‌سازی شده‌اند. مدل اصلی تنظیم‌شده `qwen/qwen3.8-max:free` و fallback `qwen/qwen3.5-plus:free` هستند (قابل override با `AI_MODEL` و `AI_FALLBACK_MODEL`). fallback حداکثر یک بار و تنها برای خطاهای گذرا اجرا می‌شود؛ خطای احراز هویت یا شناسه نامعتبر الزاماً failover نمی‌کند. موجودبودن مدل و مجوز حساب باید در کاتالوگ/runtime xKiro تأیید شود.
 - **Regeneration (`تولید مجدد`):** رجنیریت یک بخش، هشی فشرده از خروجی قبلی را فقط به‌عنوان «مرجع تفاوت» به پرامپت اضافه می‌کند (`RegenerationInfo` در `GenerationContext`؛ بلاک مشترک در `PromptContextBuilder.AppendRegenerationBlock`؛ ساخت در `GenerationCoordinator.BuildRegeneration`) — مدل صریحاً از کپی/پارافریز نسخه‌ی قبلی منع می‌شود و باید رویکرد آموزشی متفاوتی بدهد. کنترل تکراری سبک (Jaccard ≥0.65 + بازاستفاده ≥60٪ خطوط، بدون embedding) در `RegenerationSupport.IsNearDuplicate` با حداکثر یک retry با «توجه ویژه» تنوع، در `SectionGenerationService`. Controller/worker وضعیت درس را قبل از ۲۰۲/اجرا به Generating می‌برند تا polling هرگز رجنیریت را بی‌اثر نبیند؛ در شکست، وضعیت قبلی (Ready برای بسته‌ی کامل، وگرنه Failed) برمی‌گردد و محتوای قبلی دست‌نخورده می‌ماند.
-- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (مدل اصلی `z-ai/glm-5.3-flash-free` و fallback `deepseek/deepseek-v4.1-flash-free`)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`). provider پیش‌فرض Mock است؛ برای xKiro باید `AI_PROVIDER=xkiro` و کلید از محیط/Secret Manager تنظیم شود. شناسه و مجازبودن مدل باید در کاتالوگ و حساب runtime بررسی شود.
+- **AI-related configuration:** بخش `"AI"` در `Api/appsettings.json` (مدل متن اصلی `qwen/qwen3.8-max:free` و fallback `qwen/qwen3.5-plus:free`)؛ متغیرهای محیطی `AI_PROVIDER`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODEL` اولویت دارند (`Infrastructure/DependencyInjection.cs`). برای xKiro، provider در تنظیم فعلی `xkiro` است و کلید از محیط/Secret Manager خوانده می‌شود. تولید تصویر مسیر مستقل دارد: provider فعلی `xkiro`، مدل `sensenova/sensenova-u1.5-lite` و کلید جداگانه اختیاری است (در نبود آن کلید متن به‌کار می‌رود). برای تصویر fallback وجود ندارد. شناسه و مجازبودن مدل‌ها باید در کاتالوگ و حساب runtime بررسی شود.
 
 ### Token accounting and output control (CR1–CR5)
 
