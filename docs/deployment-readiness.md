@@ -6,23 +6,75 @@ The root `Dockerfile` publishes `src/AI.TeachingAssistant.Web/AI.TeachingAssista
 
 ## Access control
 
-The app now has email/password authentication (cookie-based; see `docs/email-password-auth.md`). Every lesson/profile operation is scoped to the signed-in teacher through the server-side Web→API bridge. Remaining limitations: there is no account recovery flow yet, image reads (`/api/images/{file}`) are anonymous, and the login is MVP-level — do not treat it as a hardening boundary for sensitive data. Restrict ingress appropriately until multi-user hardening is designed.
+The app now has email/password authentication (cookie-based; see `docs/email-password-auth.md`). Every lesson/profile operation is scoped to the signed-in teacher through the server-side Web→API bridge. Remaining limitations: there is no account recovery flow yet, image reads (`/api/images/{file}`) are anonymous, and the login is MVP-level — do not treat it as a hardening boundary for sensitive data. Restrict ingress appropriately until multi-user hardening is designed. Email verification and passwordless Magic Link are not implemented; do not assume a supplied email address is verified.
 
 ## Demo-data initialization
 
 EF migrations run at startup and can change the schema of the configured database. The current `DatabaseInitializer` does not insert demo records, and the reviewed startup code does not consume `DemoData:Seed`. Existing records are not deleted by this initializer.
 
-## Liara manual configuration checklist
+## Platform-neutral deployment checklist (Coolify is the current candidate)
 
-The Dockerfile defaults expect all of the following to be checked in the Liara dashboard; the Dockerfile's `mkdir` does **not** make data persistent by itself:
+Deployment has **not** been performed. There is currently no VPS/host or Coolify instance configured for this project. The last reviewed committed revision is `e5bbcbd` on `audit/pre-release`; verify the current Git revision at deployment time. Do not claim the application is publicly available until staging smoke tests pass.
 
-1. Attach a Liara persistent Disk and mount it at exactly `/app/data`.
+### Current handoff / next session
+
+- User wants to publish Madreseyar for Iranian end-users and initially prefers a zero-cost start. No VPS, Coolify instance, Render service, domain, or staging environment is available yet. Do not start a deployment or create an account/resource on the user's behalf without the required access and explicit confirmation.
+- Coolify self-hosted software is free but requires the user to provide and operate a server; there is no confirmed free VPS. Render Free is not suitable for durable use with the current local SQLite and generated-image storage: its service can spin down and its local filesystem is ephemeral; only consider it for a disposable demo with no important data. Render eligibility/terms for an operator in Iran were flagged as a concern in the prior review; re-check current official terms before signup. Do not present any provider as legally/operationally approved for Iran without verification.
+- The deployment-readiness changes were reviewed and validated locally (build/test); this is not Docker-build or live-host evidence. Do not deploy `HEAD` without verifying its exact revision and configured runtime settings.
+- Web production now requires `ForwardedHeaders__KnownProxies` as a comma-separated list of trusted literal IP addresses. It does not accept CIDR entries; `ForwardLimit=1`, only X-Forwarded-For/Proto are enabled, and the middleware is before HTTPS/auth/rate-limit checks. Determine the actual immediate proxy IP seen by the app; do not guess or trust arbitrary forwarded headers. Verify mapped-vs-unmapped IPv4 representation if relevant. There are no automated tests yet for trusted/untrusted forwarded-header behavior or Production startup validation.
+- Before staging: freeze/review/commit the exact deployment candidate; acquire a host; configure a private staging domain/TLS and one instance; mount persistent writable storage at `/app/data`; set `InternalAssertion__Secret`, `AI_PROVIDER=xkiro`, AI key, and trusted proxy IP via runtime secrets/config; backup or use a disposable database; test startup migrations against a fresh DB and a copy of prior schema; verify backup/restore of both SQLite and generated images.
+- Staging smoke gate: public HTTPS liveness; signup/login/logout and Secure cookies through real ingress; profile/lesson requests through HMAC bridge; create lesson and optionally generate only with explicit approval for xKiro cost; refresh/reopen; restart/redeploy and confirm DB/images persist; inspect restricted logs for failures/secrets. `/health/live` is liveness only. Keep access restricted until this passes.
+- Production limitations to explicitly accept or address: no email verification or password recovery (Magic Link was discussed for a future separate session; no implementation started), anonymous image URL access, SQLite single-host/single-instance, startup-applied migrations, no proven live backup policy, and one migration whose `Down` throws. Do not mix the future Magic Link work into deployment unless the user changes scope.
+
+Coolify and Render are different hosting models: Coolify self-hosted is free deployment-management software but requires the operator to provide and maintain a server; it does not include a free VPS. Coolify Cloud has a separate platform fee and still requires the application server. Render provides managed application hosting, but its current Free web-service tier sleeps after inactivity and uses ephemeral local storage; SQLite databases and generated image files on the container filesystem can be lost on sleep/restart/redeploy, and persistent disks are not available to Free web services. Render Free is therefore unsuitable for this app's current persistent SQLite/image setup and should only be considered for a disposable demo with no important data. Verify each provider's current terms, eligibility and availability from the operator's location before signup; access by Iranian end-users and account eligibility for an operator in Iran are separate questions.
+
+No always-free, production-suitable host with persistent local storage, always-on service, and confirmed eligibility/access for this scenario has been verified. Do not equate "free platform software" or trial credits with free, durable production hosting.
+
+## Platform configuration checklist
+
+The Dockerfile defaults expect all of the following to be checked in the hosting platform dashboard; the Dockerfile's `mkdir` does **not** make data persistent by itself:
+
+1. Attach a persistent disk/volume and mount it at exactly `/app/data` (Coolify or another host; configure this in the platform dashboard).
 2. Confirm the mounted directory is writable by the container's non-root `app` user (UID/permissions must allow SQLite files, SQLite WAL/SHM files, and generated image creation).
 3. Verify the disk contents survive both an application restart and a new deployment/replacement container. Keep one application instance; SQLite is not configured for concurrent replicas or network filesystems.
 4. Keep `ConnectionStrings__Default=Data Source=/app/data/madreseai.db` and `AI_IMAGE_STORAGE_ROOT=/app/data/generated-images`, or set equivalent paths on the same mounted disk. Existing image URLs (`/api/images/{file}`) remain unchanged.
 5. Set `InternalAssertion__Secret` to a long random value (dashboard secret/environment). This is the shared HMAC secret of the in-process Web→API bridge; if it is missing, login still works but every UI data call (profile, lessons, generation) fails with 401/500. `InternalApi__BaseUrl` is not needed: it defaults to the container's own loopback port 80.
-6. Configure Liara's target/container port as `80` and expose the app only on the intended public route (the app now has email/password authentication, but treat it as an MVP-level login, not a hardening boundary).
+6. Configure the platform's target/container port as `80` and expose the app only on the intended public route (the app now has email/password authentication, but treat it as an MVP-level login, not a hardening boundary).
 7. Set `ASPNETCORE_ENVIRONMENT=Production`. Do not rely on `DemoData__Seed` for this revision; no seed behavior is implemented in the reviewed initializer.
+8. Configure `ForwardedHeaders__KnownProxies` as a comma-separated list of the exact ingress proxy IP address(es) observed by the container (typically one hop). The Web host trusts `X-Forwarded-For` and `X-Forwarded-Proto` only from these addresses, with a forwarding limit of one. Production startup fails if the list is empty or contains an invalid IP. Do not guess the address or trust arbitrary forwarded headers; verify Coolify's actual proxy source address and ensure the app port is not directly exposed.
+
+## Deploy with Coolify (self-hosted)
+
+Coolify is a deployment control plane, not the application host. The self-hosted software is free, but a separate Linux server/VPS, persistent storage, backups, and maintenance are required. These steps assume Coolify is already installed on a server you control; none of them imply that a server or Coolify project has been created.
+
+1. In Coolify, create a project/environment and add the Git repository containing this project. Select branch `audit/pre-release` only after confirming the exact reviewed commit and deliberately including the intended local changes. Use repository root as the Base Directory/build context and the repository's root `Dockerfile` as the Dockerfile location.
+2. Set exposed/container port to `80` (the Dockerfile sets `ASPNETCORE_URLS=http://+:80` and `EXPOSE 80`). Attach a domain in Coolify and enable its HTTPS certificate/proxy. Do not expose/bypass the app port directly to the public internet.
+3. Add one persistent Docker volume (or a host directory) with destination `/app/data`. Ensure the non-root runtime user `app` can write to it. This stores `/app/data/madreseai.db` and `/app/data/generated-images`; verify both survive a full container replacement. Keep a single app instance.
+4. Add runtime environment/secrets (not Docker build args): `ASPNETCORE_ENVIRONMENT=Production`, `AI_PROVIDER=xkiro`, `AI_API_KEY` (or `XKIRO_API_KEY`), a long random `InternalAssertion__Secret`, and `ForwardedHeaders__KnownProxies` containing the exact immediate Coolify proxy IP as observed by the app. Optionally configure `AI_MODEL`, `AI_FALLBACK_MODEL`, image settings and `ConnectionStrings__Default` only if needed. The default DB/image paths are already set in the Dockerfile.
+5. The trusted proxy setting accepts comma-separated literal IPs only, not CIDR ranges or hostnames. It trusts one hop and only `X-Forwarded-For`/`X-Forwarded-Proto`. Confirm Coolify sends `X-Forwarded-Proto: https` and that its actual source IP matches the allowlist. Do not guess this IP; if it is unknown, use a private staging route to determine it before production.
+6. Migrations execute during app startup. Use a disposable staging volume/database first; test fresh initialization and upgrade of a copy of the prior DB. Back up SQLite and generated images together and test restore before any real user data.
+7. Configure external/platform liveness monitoring for `/health/live`; it checks process liveness only. Coolify HTTP health checks may require `curl`/`wget` inside the image, which the current runtime image does not guarantee. Do not enable a command-based check until its tool exists in the image, and do not mistake liveness for readiness.
+8. Run the staging smoke flow in this document through the public HTTPS domain before opening the service to users. Verify signup/login/logout, secure cookies, HMAC-backed profile/lesson calls, AI only with approval for possible provider charges, and data/image persistence after redeploy.
+
+## Deploy with Render
+
+Render is managed application hosting (different from Coolify, which manages a server you provide). Render can build a custom Dockerfile. Its web-service documentation gives `PORT=10000` as the default and says it can be configured; it may detect another listening port, but this must be confirmed in the actual service. The **current Dockerfile binds to port 80** using `ASPNETCORE_URLS=http://+:80` and does not consume `PORT`. Setting Render's `PORT` alone therefore does not change the app listener. Before using Render, explicitly make the platform's target port and container listener agree, and verify `ResolveInternalApiBaseUrl` uses the same listener. Render terminates public TLS and forwards HTTP to the container, so the trusted-proxy requirement below must also be solved. No Render-specific Docker build or live test has been performed.
+
+### Render Free — disposable demo only
+
+Render documents that Free web services spin down after 15 minutes without inbound traffic and have an ephemeral filesystem. Local SQLite and generated images can be lost on spin-down, restart, or redeploy; Free web services cannot attach persistent disks. The plan is explicitly not intended for production applications. Use it only for a disposable demo with no important accounts, lessons, images, or expectation of uninterrupted availability. Do not import production data or promise users persistence.
+
+### Render paid service — only after compatibility and eligibility checks
+
+1. Verify Render's current terms, account eligibility from the operator's location, region availability and billing before creating a service. This document does not certify legal eligibility or reliable network access for an operator or end-users in Iran.
+2. Create a Web Service from the Git repository; choose Docker as the runtime, repository root as context, root `Dockerfile`, and the reviewed branch/commit. Configure the service's public domain/TLS.
+3. Choose paid compute and attach a paid persistent disk mounted at `/app/data`. The disk must support SQLite's local file/WAL behavior, be writable by `app`, and persist SQLite plus images. Keep one instance and set backup/restore for both DB and image directory.
+4. Resolve the port mismatch before launch: either configure Render's expected service port to 80 if the current dashboard supports it, or change the Dockerfile/app to bind to the configured `$PORT` (default commonly 10000). Confirm `ResolveInternalApiBaseUrl` derives the same address/port; its current implementation reads `urls` configuration and otherwise falls back to localhost:5000, so explicitly test what ASP.NET Core exposes when `ASPNETCORE_URLS` is set. Do not rely on setting `PORT` alone. Build and test that exact candidate before deployment.
+5. Production Web startup requires `ForwardedHeaders__KnownProxies`; determine whether Render's ingress source IPs are stable and can be safely allowlisted. The current application has no Render-specific trusted-proxy configuration. If a trustworthy fixed peer IP cannot be established, do not disable proxy trust restrictions or deploy production auth behind that ingress; stop and design a safe supported trust configuration. Do not work around this by setting Development in a public deployment.
+6. Set the same runtime secrets/provider values as in the Coolify steps: Production, xKiro provider/key, `InternalAssertion__Secret`, and correctly verified proxy configuration. Never put credentials in Dockerfile, source, build arguments, or frontend config.
+7. Test startup migrations on a fresh staging DB and previous-version DB copy, then perform the same HTTPS auth, HMAC bridge, AI-approved generation, restart/redeploy persistence and log/secrets smoke checks. `/health/live` remains liveness only.
+
+Render Free restrictions, prices, terms, and platform behavior can change; re-check the official current docs before choosing a plan. Current reviewed references: [Render Free services](https://render.com/docs/free), [Render Web Services](https://render.com/docs/web-services), [Render pricing](https://render.com/pricing), [Coolify Dockerfile deployment](https://coolify.io/docs/applications/builds/dockerfile), and [Coolify persistent storage](https://coolify.io/docs/core/persistent-storage/storage-mounts/overview).
 
 The database and image paths are configurable through `ConnectionStrings__Default` and `AI_IMAGE_STORAGE_ROOT`. The Docker defaults point to `/app/data`; outside Docker the existing development defaults remain local to the app.
 
@@ -31,7 +83,7 @@ The database and image paths are configurable through `ConnectionStrings__Defaul
 The application reads these environment variables (exact names are significant):
 
 - Production requires `AI_PROVIDER=xkiro`; other providers are rejected at startup.
-- `AI_API_KEY` or `XKIRO_API_KEY` for the text-provider secret. Keep it only in Liara's secret/environment settings.
+- `AI_API_KEY` or `XKIRO_API_KEY` for the text-provider secret. Keep it only in the platform's secret/environment settings.
 - Optional text settings: `AI_BASE_URL`, `AI_MODEL` (appsettings default: `qwen/qwen3.8-max:free`), `AI_FALLBACK_MODEL` (appsettings default: `qwen/qwen3.5-plus:free`). Environment variables override appsettings. Production startup requires `AI_PROVIDER=xkiro` and `AI_API_KEY` (or `XKIRO_API_KEY`); there is no production Mock fallback. Confirm model availability and account access in the current xKiro catalog.
 - Image generation is a separate asynchronous image API, configured with `AI_IMAGE_PROVIDER=xkiro` (currently enabled in appsettings), `AI_IMAGE_API_KEY` (falls back to the resolved text key), `AI_IMAGE_BASE_URL`, `AI_IMAGE_MODEL` (current appsettings model: `sensenova/sensenova-u1.5-lite`), `AI_IMAGE_SIZE`, and `AI_IMAGE_STORAGE_ROOT`. Image rendering has no fallback model; verify that the configured image model is available to the account and supported by the image endpoint.
 - Database: `ConnectionStrings__Default`.
@@ -42,12 +94,14 @@ Text generation uses xKiro in production and fails startup if xKiro or its key i
 
 `GET /health/live` is a lightweight process liveness check and returns HTTP 200 with `{ "status": "ok" }`. It intentionally does not test SQLite, storage, or the external AI provider and must not be treated as readiness or proof that generation works. Startup migration errors are process-startup failures and should be diagnosed from restricted hosting logs. AI error logs contain upstream status/timing but not upstream response bodies or credentials; user-facing errors remain generic Persian messages.
 
-No Docker `HEALTHCHECK` is declared because the runtime image does not guarantee a probe executable. Configure a Liara HTTP liveness probe for `/health/live` if supported; otherwise monitor this endpoint externally. Do not expose detailed readiness/configuration or secret information.
+For TLS termination at Coolify, verify that its proxy sends `X-Forwarded-Proto: https` and configure the exact proxy source IP in `ForwardedHeaders__KnownProxies`. Forwarded-header middleware runs before HTTPS enforcement, authentication, and rate limiting. Verify public HTTPS signup/login/logout and Secure cookies through the actual proxy before opening deployment to users.
+
+No Docker `HEALTHCHECK` is declared because the runtime image does not guarantee a probe executable. Configure an external/platform HTTP liveness probe for `/health/live` if supported; otherwise monitor this endpoint externally. Do not expose detailed readiness/configuration or secret information.
 
 ## Accepted MVP operational limitations
 
 - Generation jobs are persisted in SQLite and reclaimed after lease expiry; SQLite remains a single-host/single-file MVP store and is not guaranteed on network disks or multiple hosts. A request already sent to an external provider cannot be cancelled by fencing and may be repeated after a crash; its outcome/cost can be unknown.
-- SQLite and local image files require a verified persistent writable Liara disk and backups. This repository cannot verify the remote mount, persistence, permissions, or backup policy.
+- SQLite and local image files require a verified persistent writable platform disk/volume and backups. This repository cannot verify the remote mount, persistence, permissions, or backup policy.
 - Cookie authentication and teacher-scoped lesson/profile calls exist in the reviewed code, but this does not establish security hardening or scale-out readiness. Image reads remain public to anyone with a valid URL; confirm this exposure is acceptable for deployed data.
 
 ## Runtime support
@@ -75,8 +129,10 @@ The projects and Docker stages target .NET 10. Microsoft's support policy lists 
 
 ## Migration و استقرار
 
-- قبل از استقرار، از فایل SQLite نسخهٔ پشتیبان بگیرید و `dotnet ef database update --project src/AI.TeachingAssistant.Infrastructure --startup-project src/AI.TeachingAssistant.Api` را فقط روی فایل هدف اجرا کنید.
-- زنجیرهٔ migration را ابتدا روی کپی آزمایشی دیتابیس نسخهٔ قبلی و نیز دیتابیس تازه اعتبارسنجی کنید؛ فایل production برای تست استفاده نشود.
+- پیش از استقرار، از SQLite و پوشهٔ تصاویر یک backup سازگار تهیه کنید و restore هر دو را در محیط جداگانه آزمایش کنید. cadence، retention و runbook بازیابی در repo تعریف یا عملاً تأیید نشده‌اند.
+- Web در startup به‌طور خودکار `Database.MigrateAsync` اجرا می‌کند. زنجیرهٔ migration را روی کپی دیتابیس نسخهٔ قبلی و دیتابیس تازه اعتبارسنجی کنید؛ فایل production برای تست استفاده نشود.
+- `DesignTimeDbContextFactory` از مسیر نسبی `Data Source=madreseai.db` استفاده می‌کند که ممکن است با مسیر runtime متفاوت باشد. پیش از هر فرمان EF، مسیر فایل هدف را صریحاً شناسایی و بررسی کنید؛ فرض نکنید فرمان روی دیتابیس runtime اجرا می‌شود.
+- migration `20261114090000_FixStoredImageForeignKeys` عمداً در `Down` خطا می‌دهد؛ rollback معمولی EF به قبل از آن قابل اتکا نیست. recovery باید بر backup/restore تأییدشده یا forward repair برنامه‌ریزی‌شده تکیه کند.
 - صف به SQLite و فایل مشترک وابسته است. SQLite برای یک میزبان/فایل محلی و نرخ نوشتن محدود طراحی شده؛ فایل‌سیستم شبکه‌ای و استقرار چندمیزبانه بدون قفل‌گذاری/ذخیره‌ساز سازگار تضمین‌شده نیست. fencing در DB از ثبت نهایی stale worker جلوگیری می‌کند، ولی اجرای خارجی را لغو نمی‌کند.
 
 ## بررسی عملیاتی

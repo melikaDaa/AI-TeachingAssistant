@@ -7,8 +7,30 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using AI.TeachingAssistant.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Trust forwarded scheme/client IP only from explicitly configured ingress proxies.
+// Coolify terminates TLS at its proxy; without this, Request.IsHttps remains false
+// for the container's HTTP hop and production account endpoints reject the request.
+var trustedProxyIps = (builder.Configuration["ForwardedHeaders:KnownProxies"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .Select(value => IPAddress.TryParse(value, out var address)
+        ? address
+        : throw new InvalidOperationException($"Invalid ForwardedHeaders:KnownProxies IP address: '{value}'."))
+    .ToArray();
+if (!builder.Environment.IsDevelopment() && trustedProxyIps.Length == 0)
+    throw new InvalidOperationException("Production requires ForwardedHeaders:KnownProxies to contain the trusted ingress proxy IP address(es).");
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    foreach (var proxy in trustedProxyIps)
+        options.KnownProxies.Add(proxy);
+});
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -182,6 +204,9 @@ builder.Services.AddHttpClient<AI.TeachingAssistant.Web.Services.MadreseAIApiCli
 }).AddHttpMessageHandler<AI.TeachingAssistant.Web.Services.InternalAssertionHandler>();
 
 var app = builder.Build();
+
+// Must run before HTTPS guards, authentication, and rate-limit partitioning.
+app.UseForwardedHeaders();
 
 // The in-process Web→API bridge (InternalAssertionHandler/Middleware) needs a shared
 // HMAC secret. Without it every UI data call (profile, lessons, generation) fails with

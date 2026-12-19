@@ -44,6 +44,7 @@ ENV AI_IMAGE_STORAGE_ROOT=/app/data/generated-images
 
 # REQUIRED secret that must be provided in the hosting dashboard (never baked into the image):
 #   InternalAssertion__Secret=<long random value>
+#   ForwardedHeaders__KnownProxies=<comma-separated trusted proxy IP addresses>
 # The in-process Web→API bridge signs requests with this HMAC secret; without it every
 # UI data call (profile, lessons, generation) fails with 401/500 while login still works.
 # The in-process API base URL needs no setting: it defaults to this container's loopback port 80.
