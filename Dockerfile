@@ -2,26 +2,19 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-# Copy project files first for better layer caching.
-COPY AI.TeachingAssistant.sln ./
-COPY global.json ./
-COPY src/AI.TeachingAssistant.Domain/AI.TeachingAssistant.Domain.csproj src/AI.TeachingAssistant.Domain/
-COPY src/AI.TeachingAssistant.Application/AI.TeachingAssistant.Application.csproj src/AI.TeachingAssistant.Application/
-COPY src/AI.TeachingAssistant.Infrastructure/AI.TeachingAssistant.Infrastructure.csproj src/AI.TeachingAssistant.Infrastructure/
-COPY src/AI.TeachingAssistant.Api/AI.TeachingAssistant.Api.csproj src/AI.TeachingAssistant.Api/
-COPY src/AI.TeachingAssistant.Web/AI.TeachingAssistant.Web.csproj src/AI.TeachingAssistant.Web/
-COPY src/AI.TeachingAssistant.Tests/AI.TeachingAssistant.Tests.csproj src/AI.TeachingAssistant.Tests/
-
-RUN dotnet restore AI.TeachingAssistant.sln
-
-# Copy the rest of the source.
+# Copy the full source BEFORE restore/publish.
+# The .NET 10 Web SDK only adds framework static web assets (such as
+# _framework/blazor.web.js) to the publish endpoints manifest when restore sees
+# the Razor/static source. Restoring a csproj-only tree silently omits them, so
+# the deployed image renders SSR pages but can never start Blazor Server.
 COPY . .
 
-# Publish the single-process host (Web serves UI + API).
-RUN dotnet publish src/AI.TeachingAssistant.Web/AI.TeachingAssistant.Web.csproj \
-    -c Release \
-    -o /app/publish \
-    --no-restore
+RUN dotnet restore AI.TeachingAssistant.sln \
+    && dotnet publish src/AI.TeachingAssistant.Web/AI.TeachingAssistant.Web.csproj \
+        -c Release \
+        -o /app/publish \
+        --no-restore \
+    && grep -q '_framework/blazor.web.js' /app/publish/AI.TeachingAssistant.Web.staticwebassets.endpoints.json
 
 # ---------- Runtime stage ----------
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
