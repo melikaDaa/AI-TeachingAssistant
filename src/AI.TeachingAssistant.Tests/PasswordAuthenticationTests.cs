@@ -1,3 +1,4 @@
+using AI.TeachingAssistant.Application.Common;
 using AI.TeachingAssistant.Domain.Entities;
 using AI.TeachingAssistant.Infrastructure.Persistence;
 using AI.TeachingAssistant.Infrastructure.Security;
@@ -51,6 +52,74 @@ public sealed class PasswordAuthenticationTests
         await fixture.Db.SaveChangesAsync();
         Assert.Equal(account.Id, (await fixture.Db.Lessons.SingleAsync()).TeacherId);
         Assert.Null(account.PhoneNumber);
+    }
+
+    [Fact]
+    public async Task Minimum_length_password_is_accepted_and_can_login()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const string password = "Abcdefgh12"; // 10 characters with a letter and a digit.
+        var account = await fixture.Service.RegisterAsync(new("Teacher Ten", "ten@example.com", password, password), default);
+        Assert.Equal(account.Id, (await fixture.Service.LoginAsync(new("ten@example.com", password), default)).Id);
+    }
+
+    [Fact]
+    public async Task Password_shorter_than_minimum_is_rejected_without_creating_account()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const string password = "Abcdefg12"; // 9 characters with a letter and a digit.
+        var error = await Assert.ThrowsAsync<AccountException>(() =>
+            fixture.Service.RegisterAsync(new("Teacher Short", "short@example.com", password, password), default));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal("گذرواژه باید بین ۱۰ تا ۱۲۸ نویسه باشد.", error.Message);
+        Assert.Equal(0, await fixture.Db.Teachers.CountAsync());
+    }
+
+    [Fact]
+    public async Task Maximum_length_password_is_accepted_and_can_login()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var password = new string('a', PasswordPolicy.MaximumLength - 1) + "1";
+        var account = await fixture.Service.RegisterAsync(new("Teacher Max", "max@example.com", password, password), default);
+        Assert.Equal(account.Id, (await fixture.Service.LoginAsync(new("max@example.com", password), default)).Id);
+    }
+
+    [Fact]
+    public async Task Password_longer_than_maximum_is_rejected_without_creating_account()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var password = new string('a', PasswordPolicy.MaximumLength) + "1";
+        var error = await Assert.ThrowsAsync<AccountException>(() =>
+            fixture.Service.RegisterAsync(new("Teacher Too Long", "toolong@example.com", password, password), default));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal("گذرواژه باید بین ۱۰ تا ۱۲۸ نویسه باشد.", error.Message);
+        Assert.Equal(0, await fixture.Db.Teachers.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("abcdefghij")] // 10 letters, no digit.
+    [InlineData("1234567890")] // 10 digits, no letter.
+    public async Task Password_without_both_letter_and_digit_is_rejected(string password)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var error = await Assert.ThrowsAsync<AccountException>(() =>
+            fixture.Service.RegisterAsync(new("Teacher Composition", "composition@example.com", password, password), default));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal("گذرواژه باید دست‌کم یک حرف و یک عدد داشته باشد.", error.Message);
+        Assert.Equal(0, await fixture.Db.Teachers.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Abcdefgh13")]
+    public async Task Missing_or_mismatched_confirmation_is_rejected_without_creating_account(string? confirmPassword)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var error = await Assert.ThrowsAsync<AccountException>(() =>
+            fixture.Service.RegisterAsync(new("Teacher Confirm", "confirm@example.com", "Abcdefgh12", confirmPassword), default));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Equal("تکرار گذرواژه با گذرواژه یکسان نیست.", error.Message);
+        Assert.Equal(0, await fixture.Db.Teachers.CountAsync());
     }
 
     private sealed class Fixture : IAsyncDisposable

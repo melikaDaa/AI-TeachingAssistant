@@ -1,3 +1,4 @@
+using AI.TeachingAssistant.Application.Common;
 using AI.TeachingAssistant.Domain.Entities;
 using AI.TeachingAssistant.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
@@ -16,7 +17,7 @@ public sealed class PasswordAuthenticationService(AppDbContext db, IPasswordHash
         ValidateEmail(identifier);
         ValidatePassword(request.Password);
         if (request.ConfirmPassword is null || !string.Equals(request.Password, request.ConfirmPassword, StringComparison.Ordinal))
-            throw new AccountException("تکرار گذرواژه با گذرواژه یکسان نیست.", 400);
+            throw new AccountException(PasswordPolicy.ConfirmationMismatchErrorMessage, 400);
 
         var email = identifier;
         if (await db.Teachers.AnyAsync(t => t.Email != null && EF.Functions.Collate(t.Email, "NOCASE") == email, ct))
@@ -76,10 +77,10 @@ public sealed class PasswordAuthenticationService(AppDbContext db, IPasswordHash
     }
     private static void ValidatePassword(string? value)
     {
-        if (string.IsNullOrEmpty(value) || value.Length < 12 || value.Length > 128)
-            throw new AccountException("گذرواژه باید بین ۱۲ تا ۱۲۸ نویسه باشد.", 400);
+        if (string.IsNullOrEmpty(value) || value.Length < PasswordPolicy.MinimumLength || value.Length > PasswordPolicy.MaximumLength)
+            throw new AccountException(PasswordPolicy.LengthErrorMessage, 400);
         if (!value.Any(char.IsLetter) || !value.Any(char.IsDigit))
-            throw new AccountException("گذرواژه باید دست‌کم یک حرف و یک عدد داشته باشد.", 400);
+            throw new AccountException(PasswordPolicy.CompositionErrorMessage, 400);
     }
 }
 

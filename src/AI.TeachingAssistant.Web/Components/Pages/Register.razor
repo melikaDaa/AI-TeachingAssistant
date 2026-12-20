@@ -1,5 +1,6 @@
 @page "/account/register"
 @attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@using AI.TeachingAssistant.Application.Common
 @inject Microsoft.JSInterop.IJSRuntime JS
 @inject NavigationManager Navigation
 
@@ -11,7 +12,7 @@
         <DataAnnotationsValidator />
         <div class="auth-field"><label for="fullname">نام و نام خانوادگی</label><InputText id="fullname" class="auth-input" autocomplete="name" placeholder="نامی که با آن صدایتان کنیم" @bind-Value="_form.FullName" /><ValidationMessage For="() => _form.FullName" /></div>
         <div class="auth-field"><label for="identifier">نشانی ایمیل</label><InputText id="identifier" class="auth-input" type="email" dir="ltr" autocomplete="email" placeholder="name@example.com" @bind-Value="_form.Identifier" /><ValidationMessage For="() => _form.Identifier" /><small class="auth-hint">نشانی ایمیل را با دقت وارد کنید و گذرواژه‌تان را در جای امن نگه دارید؛ بازیابی خودکار حساب فعلاً فعال نیست.</small></div>
-        <div class="auth-field"><label for="password">گذرواژه</label><div class="auth-password"><InputText id="password" class="auth-input" type="@PasswordType" autocomplete="new-password" placeholder="حداقل ۱۲ نویسه، شامل حرف و عدد" @bind-Value="_form.Password" /><button type="button" class="auth-toggle" @onclick="TogglePassword" aria-pressed="@_showPassword" aria-label="@(_showPassword ? "پنهان کردن گذرواژه" : "نمایش گذرواژه")">@(_showPassword ? "پنهان" : "نمایش")</button></div><ValidationMessage For="() => _form.Password" /><small class="auth-hint">برای امنیت بیشتر، از گذرواژه‌ای منحصربه‌فرد استفاده کنید.</small></div>
+        <div class="auth-field"><label for="password">گذرواژه</label><div class="auth-password"><InputText id="password" class="auth-input" type="@PasswordType" autocomplete="new-password" aria-describedby="password-hint" placeholder="@($"حداقل {PasswordPolicy.MinimumLengthText} نویسه، شامل حرف و عدد")" @bind-Value="_form.Password" /><button type="button" class="auth-toggle" @onclick="TogglePassword" aria-pressed="@_showPassword" aria-label="@(_showPassword ? "پنهان کردن گذرواژه" : "نمایش گذرواژه")">@(_showPassword ? "پنهان" : "نمایش")</button></div><ValidationMessage For="() => _form.Password" /><small id="password-hint" class="auth-hint">حداقل @PasswordPolicy.MinimumLengthText نویسه، شامل یک حرف و یک عدد؛ از گذرواژه‌ای منحصربه‌فرد استفاده کنید.</small></div>
         <div class="auth-field"><label for="confirm">تکرار گذرواژه</label><InputText id="confirm" class="auth-input" type="password" autocomplete="new-password" placeholder="گذرواژه را دوباره وارد کنید" @bind-Value="_form.ConfirmPassword" /><ValidationMessage For="() => _form.ConfirmPassword" /></div>
         <button class="auth-primary" type="submit" disabled="@_busy"><span>@(_busy ? "در حال ساخت حساب…" : "ایجاد حساب کاربری")</span>@if (_busy) { <span class="auth-spinner" aria-hidden="true"></span> } else { <span aria-hidden="true">←</span> }</button>
     </EditForm>
@@ -35,7 +36,7 @@
         finally { _busy = false; }
     }
 
-    private sealed class RegisterForm
+    private sealed class RegisterForm : System.ComponentModel.DataAnnotations.IValidatableObject
     {
         [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "نام را وارد کنید.")]
         [System.ComponentModel.DataAnnotations.StringLength(150, ErrorMessage = "نام حداکثر ۱۵۰ نویسه باشد.")]
@@ -44,11 +45,23 @@
         [System.ComponentModel.DataAnnotations.EmailAddress(ErrorMessage = "نشانی ایمیل معتبر نیست.")]
         [System.ComponentModel.DataAnnotations.StringLength(254)] public string Identifier { get; set; } = "";
         [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "گذرواژه را وارد کنید.")]
-        [System.ComponentModel.DataAnnotations.StringLength(128, MinimumLength = 12, ErrorMessage = "گذرواژه باید بین ۱۲ تا ۱۲۸ نویسه باشد.")]
+        [System.ComponentModel.DataAnnotations.StringLength(PasswordPolicy.MaximumLength, MinimumLength = PasswordPolicy.MinimumLength, ErrorMessage = PasswordPolicy.LengthErrorMessage)]
         public string Password { get; set; } = "";
         [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "تکرار گذرواژه را وارد کنید.")]
-        [System.ComponentModel.DataAnnotations.Compare(nameof(Password), ErrorMessage = "تکرار گذرواژه یکسان نیست.")]
+        [System.ComponentModel.DataAnnotations.Compare(nameof(Password), ErrorMessage = PasswordPolicy.ConfirmationMismatchErrorMessage)]
         public string ConfirmPassword { get; set; } = "";
+
+        public System.Collections.Generic.IEnumerable<System.ComponentModel.DataAnnotations.ValidationResult> Validate(
+            System.ComponentModel.DataAnnotations.ValidationContext validationContext)
+        {
+            if (!string.IsNullOrEmpty(Password) &&
+                (!Password.Any(char.IsLetter) || !Password.Any(char.IsDigit)))
+            {
+                yield return new System.ComponentModel.DataAnnotations.ValidationResult(
+                    PasswordPolicy.CompositionErrorMessage,
+                    new[] { nameof(Password) });
+            }
+        }
     }
     private sealed record AuthRequestResult(int Status, string Body);
 }
