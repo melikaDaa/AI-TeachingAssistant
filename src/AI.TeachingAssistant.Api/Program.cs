@@ -1,11 +1,9 @@
-using System.Threading.RateLimiting;
 using AI.TeachingAssistant.Api.Middleware;
 using AI.TeachingAssistant.Infrastructure;
 using AI.TeachingAssistant.Infrastructure.Persistence;
-using Microsoft.AspNetCore.RateLimiting;
+using AI.TeachingAssistant.Api;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
-using AI.TeachingAssistant.Api;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -29,32 +27,10 @@ builder.Services.Configure<MvcOptions>(options => options.Filters.Add(new Requir
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// Basic request limit for AI usage (spec §19/§20).
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("ai", context =>
-        RateLimitPartition.GetFixedWindowLimiter(context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 20,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-        }));
-    options.AddPolicy("general", context =>
-        RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 200,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-        }));
-    options.AddPolicy("auth", context =>
-        RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 10,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-        }));
-});
+// Basic request limit for AI usage (spec §19/§20). Policies are attached per action/controller
+// with [EnableRateLimiting]; no global limiter is registered, so general endpoints carry
+// [EnableRateLimiting("general")] explicitly.
+builder.Services.AddMadreseyarRateLimiting();
 
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     policy.WithOrigins("http://localhost:5173", "https://localhost:5173")
@@ -87,8 +63,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseCors();
 app.UseRateLimiter();
-app.MapControllers()
-    .RequireRateLimiting("general");
+app.MapControllers();
 app.MapGet("/health/live", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 
 app.Run();

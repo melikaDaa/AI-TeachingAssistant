@@ -36,7 +36,7 @@
         try
         {
             var result = await JS.InvokeAsync<AuthRequestResult>("madreseAuthRequest", "/api/account/login", new { _form.Identifier, _form.Password, RememberMe = true });
-            if (result.Status is < 200 or >= 300) { _error = result.Status is 401 or 403 ? "اطلاعات ورود درست نیست. دوباره بررسی و تلاش کنید." : AuthPageErrors.Read(result.Body); return; }
+            if (result.Status is < 200 or >= 300) { _error = result.Status is 401 or 403 ? "اطلاعات ورود درست نیست. دوباره بررسی و تلاش کنید." : AuthPageErrors.Describe(result.Status, result.Body, result.Error); return; }
             Navigation.NavigateTo(SafeReturn(_returnUrl) ? _returnUrl! : "/", forceLoad: true);
         }
         catch { _error = "ورود انجام نشد. لطفاً دوباره تلاش کنید."; }
@@ -49,5 +49,5 @@
         [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "گذرواژه را وارد کنید.")]
         public string Password { get; set; } = "";
     }
-    private sealed record AuthRequestResult(int Status, string Body);
+    private sealed record AuthRequestResult(int Status, string? Body, string? Error);
 }

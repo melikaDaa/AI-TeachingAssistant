@@ -1,12 +1,14 @@
 using AI.TeachingAssistant.Application.Dtos;
 using AI.TeachingAssistant.Application.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace AI.TeachingAssistant.Api.Controllers;
 
 [ApiController]
 [Route("api/teacher")]
 [Produces("application/json")]
+[EnableRateLimiting("general")]
 public class TeacherController : ControllerBase
 {
     private readonly TeacherService _teacher;

@@ -4,9 +4,12 @@
 
 <PageTitle>مدرس‌یار — بسته آموزشی</PageTitle>
 
-@if (_error is not null)
+@if (_error is not null && _package is null)
 {
-    <div class="error-banner" role="alert"><Icon Name="IconName.Bell" Size="17" /> @_error</div>
+    <div class="error-banner error-banner--action" role="alert">
+        <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_error</span>
+        <button type="button" class="btn ghost small" @onclick="LoadPackageAsync" disabled="@_loading">تلاش دوباره</button>
+    </div>
     <a class="btn ghost" href="/lessons">بازگشت به درس‌ها <Icon Name="IconName.ArrowRight" Size="16" /></a>
 }
 else if (_package is null)
@@ -23,6 +26,14 @@ else if (_package.Progress.Status == "ready")
         <a class="btn ghost" href="/lessons">محتوای من <Icon Name="IconName.ArrowRight" Size="16" /></a>
     </div>
 
+    @if (_error is not null)
+    {
+        <div class="error-banner error-banner--action" role="alert">
+            <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_error</span>
+            <button type="button" class="btn ghost small" @onclick="ReloadPackageAsync">تلاش دوباره</button>
+        </div>
+    }
+
     @if (_summary is not null)
     {
         <div class="chip-row">
@@ -33,7 +44,7 @@ else if (_package.Progress.Status == "ready")
         </div>
     }
 
-    <TeachingPackageView @ref="_view" Package="_package" OnCompleted="ReloadPackageAsync" />
+    <TeachingPackageView @ref="_view" Package="_package" OnCompleted="OnPackageCompleted" />
 }
 else
 {
@@ -45,7 +56,15 @@ else
         <a class="btn ghost" href="/lessons">محتوای من <Icon Name="IconName.ArrowRight" Size="16" /></a>
     </div>
 
-    <TeachingPackageView @ref="_view" Package="_package" OnCompleted="ReloadPackageAsync" />
+    @if (_error is not null)
+    {
+        <div class="error-banner error-banner--action" role="alert">
+            <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_error</span>
+            <button type="button" class="btn ghost small" @onclick="ReloadPackageAsync">تلاش دوباره</button>
+        </div>
+    }
+
+    <TeachingPackageView @ref="_view" Package="_package" OnCompleted="OnPackageCompleted" />
 }
 
 @code {
@@ -54,30 +73,50 @@ else
     private TeachingPackageDto? _package;
     private TeachingPackageView? _view;
     private string? _error;
+    private bool _loading;
+    private int? _loadedId;
+    private int _loadSeq;
     private (string subject, string grade, string topic, int duration)? _summary;
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnParametersSetAsync()
     {
+        if (_loadedId == Id) return Task.CompletedTask;
+        _loadedId = Id;
+        _package = null;
+        _summary = null;
+        _error = null;
+        return LoadPackageAsync();
+    }
+
+    private async Task LoadPackageAsync()
+    {
+        var seq = ++_loadSeq;
+        _loading = true;
+        _error = null;
         try
         {
-            _package = await Api.GetLessonAsync(Id);
-            if (_package is null)
+            var fresh = await Api.GetLessonAsync(Id);
+            if (seq != _loadSeq) return;
+            if (fresh is null)
             {
                 _error = "درس یافت نشد.";
             }
-            else if (_package.Progress.Status == "ready")
+            else
             {
-                var lessons = await Api.GetLessonsAsync();
-                var match = lessons?.FirstOrDefault(l => l.Id == Id);
-                if (match is not null)
-                {
-                    _summary = (match.Subject, match.Grade, match.Topic, match.DurationMinutes);
-                }
+                _package = fresh;
+                if (fresh.Progress.Status == "ready")
+                    await LoadSummaryAsync();
             }
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
-            _error = ex.Message;
+            if (seq == _loadSeq)
+                _error = ApiFailureMessages.From(ex);
+        }
+        finally
+        {
+            if (seq == _loadSeq)
+                _loading = false;
         }
     }
 
@@ -91,12 +130,36 @@ else
         return Task.CompletedTask;
     }
 
+    private async Task OnPackageCompleted(TeachingPackageDto fresh)
+    {
+        _package = fresh;
+        _error = null;
+        if (fresh.Progress.Status == "ready" && _summary is null)
+            await LoadSummaryAsync();
+    }
+
     private async Task ReloadPackageAsync()
     {
-        var fresh = await Api.GetLessonAsync(Id);
-        if (fresh is not null) _package = fresh;
+        try
+        {
+            var fresh = await Api.GetLessonAsync(Id);
+            if (fresh is not null)
+            {
+                _package = fresh;
+                _error = null;
+                if (fresh.Progress.Status == "ready" && _summary is null)
+                    await LoadSummaryAsync();
+            }
+        }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+        {
+            _error = ApiFailureMessages.From(ex);
+        }
+    }
 
-        if (_summary is null)
+    private async Task LoadSummaryAsync()
+    {
+        try
         {
             var lessons = await Api.GetLessonsAsync();
             var match = lessons?.FirstOrDefault(l => l.Id == Id);
@@ -104,6 +167,10 @@ else
             {
                 _summary = (match.Subject, match.Grade, match.Topic, match.DurationMinutes);
             }
+        }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+        {
+            // Summary chips are optional; the package itself is already loaded.
         }
     }
 }

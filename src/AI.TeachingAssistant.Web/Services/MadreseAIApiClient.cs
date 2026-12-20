@@ -16,18 +16,6 @@ public class MadreseAIApiClient
 
     public MadreseAIApiClient(HttpClient http) => _http = http;
 
-    public async Task LogoutAsync()
-    {
-        var csrf = await _http.GetFromJsonAsync<CsrfResponse>("api/account/csrf");
-        using var request = new HttpRequestMessage(HttpMethod.Post, "api/account/logout");
-        if (!string.IsNullOrWhiteSpace(csrf?.Token)) request.Headers.Add("X-CSRF-TOKEN", csrf.Token);
-        using var response = await _http.SendAsync(request);
-        if (!response.IsSuccessStatusCode)
-            throw new MadreseAIApiException("Could not log out. Please try again.");
-    }
-
-    private sealed record CsrfResponse(string Token);
-
     // ---------- teacher ----------
     public Task<TeacherDto?> GetTeacherAsync() => Get<TeacherDto>("api/teacher");
     public Task<UsageDto?> GetUsageAsync() => Get<UsageDto>("api/usage");

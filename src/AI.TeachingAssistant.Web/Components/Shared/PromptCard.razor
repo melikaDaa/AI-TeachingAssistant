@@ -12,6 +12,12 @@
     {
         <div class="edited-note"><Icon Name="IconName.Check" Size="14" /> کپی شد</div>
     }
+    else if (_copyError is not null)
+    {
+        <div class="error-banner" role="alert">
+            <Icon Name="IconName.Bell" Size="17" /> @_copyError
+        </div>
+    }
 
     @if (Image?.ImageUrl is not null)
     {
@@ -58,6 +64,7 @@
     [Inject] private IJSRuntime JS { get; set; } = null!;
 
     private bool _copied;
+    private string? _copyError;
 
     private string FinalPrompt =>
         Image?.FinalPrompt ?? Video?.FinalPrompt ?? string.Empty;
@@ -65,7 +72,18 @@
     private async Task CopyPrompt()
     {
         if (string.IsNullOrWhiteSpace(FinalPrompt)) return;
-        await JS.InvokeVoidAsync("copyToClipboard", FinalPrompt);
-        _copied = true;
+        _copyError = null;
+        try
+        {
+            var copied = await JS.InvokeAsync<bool>("copyToClipboard", FinalPrompt);
+            _copied = copied;
+            if (!copied)
+                _copyError = "کپی پرامپت امکان‌پذیر نبود. لطفاً متن را دستی انتخاب و کپی کنید.";
+        }
+        catch (JSException)
+        {
+            _copied = false;
+            _copyError = "کپی پرامپت امکان‌پذیر نبود. لطفاً دوباره تلاش کنید.";
+        }
     }
 }

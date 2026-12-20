@@ -1,35 +1,49 @@
 using AI.TeachingAssistant.Infrastructure;
 using AI.TeachingAssistant.Infrastructure.Persistence;
 using AI.TeachingAssistant.Web.Components;
-using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.RateLimiting;
+using AI.TeachingAssistant.Api;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using AI.TeachingAssistant.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.HttpOverrides;
-using System.Net;
+using System.IO.Compression;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Trust forwarded scheme/client IP only from explicitly configured ingress proxies.
-// Coolify terminates TLS at its proxy; without this, Request.IsHttps remains false
-// for the container's HTTP hop and production account endpoints reject the request.
-var trustedProxyIps = (builder.Configuration["ForwardedHeaders:KnownProxies"] ?? string.Empty)
-    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-    .Select(value => IPAddress.TryParse(value, out var address)
-        ? address
-        : throw new InvalidOperationException($"Invalid ForwardedHeaders:KnownProxies IP address: '{value}'."))
-    .ToArray();
-if (!builder.Environment.IsDevelopment() && trustedProxyIps.Length == 0)
-    throw new InvalidOperationException("Production requires ForwardedHeaders:KnownProxies to contain the trusted ingress proxy IP address(es).");
+// Proxies are configured as literal IPs (KnownProxies) and/or CIDR ranges (KnownNetworks).
+// Without this, Request.IsHttps remains false for the container's HTTP hop and production
+// account endpoints reject the request.
+var (trustedProxyIps, trustedNetworks) = ForwardedHeadersSetup.Read(builder.Configuration);
+if (!IsLocalHttpDevelopment(builder.Environment) && trustedProxyIps.Count == 0 && trustedNetworks.Count == 0)
+    throw new InvalidOperationException(
+        "Production requires ForwardedHeaders:KnownProxies and/or ForwardedHeaders:KnownNetworks to contain the trusted ingress proxy address(es).");
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
     options.ForwardLimit = 1;
+    // Replace the framework's loopback defaults with a strict allowlist so only configured
+    // ingress proxies are trusted in a deployed environment.
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
     foreach (var proxy in trustedProxyIps)
         options.KnownProxies.Add(proxy);
+    foreach (var network in trustedNetworks)
+        options.KnownIPNetworks.Add(network);
+});
+
+builder.Services.AddResponseCompression(options =>
+{
+    // Render terminates TLS at its proxy, so the request reaches the app with Request.Scheme=https
+    // through forwarded headers; HTTPS compression must be enabled explicitly.
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(
+        new[] { "image/svg+xml", "application/manifest+json" });
 });
 
 builder.Services.AddRazorComponents()
@@ -84,7 +98,6 @@ builder.Services.AddAuthorization(options =>
         .RequireAuthenticatedUser()
         .Build());
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<AuthenticationStateProvider, CookieAuthenticationStateProvider>();
 builder.Services.AddScoped<InternalAssertionHandler>();
 
 // Serve the REST API from the same host so one `dotnet run` runs the whole MVP.
@@ -96,19 +109,7 @@ builder.Services.AddControllers()
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
     options.Filters.Add(new AI.TeachingAssistant.Api.RequireInternalAssertionFilter()));
 
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("ai", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-    options.AddPolicy("general", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 200, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-    options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
-});
+builder.Services.AddMadreseyarRateLimiting();
 
 // Friendly Persian validation errors instead of the default English ProblemDetails.
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(options =>
@@ -201,12 +202,89 @@ if (string.IsNullOrWhiteSpace(configuredConnectionString) ||
 builder.Services.AddHttpClient<AI.TeachingAssistant.Web.Services.MadreseAIApiClient>(http =>
 {
     http.BaseAddress = new Uri(ResolveInternalApiBaseUrl(builder.Configuration));
+    http.Timeout = TimeSpan.FromSeconds(30);
 }).AddHttpMessageHandler<AI.TeachingAssistant.Web.Services.InternalAssertionHandler>();
 
 var app = builder.Build();
 
-// Must run before HTTPS guards, authentication, and rate-limit partitioning.
+// Same Persian error envelope as the standalone Api host (spec §18). Registered outermost so
+// failures in forwarded-header/HTTPS/authentication/rate-limit middleware still return the
+// documented JSON error instead of a bare Kestrel 500.
+app.UseMiddleware<AI.TeachingAssistant.Api.Middleware.ErrorHandlingMiddleware>();
+
+// Lesson/profile/usage JSON and error envelopes are private teacher data marked no-store.
+// Endpoints may override this (for example /api/images sets "private, no-store").
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api"))
+        context.Response.Headers.CacheControl = "no-store";
+    await next();
+});
+
+// Must run before HTTPS guards, authentication, and rate-limit partitioning. Capture the
+// incoming forwarded headers and peer before ForwardedHeadersMiddleware consumes/removes them.
+const string forwardedEvidenceKey = "Madreseyar.ForwardedEvidence";
+app.Use(async (context, next) =>
+{
+    var headers = context.Request.Headers;
+    if (headers.ContainsKey("X-Forwarded-Proto") || headers.ContainsKey("X-Forwarded-For"))
+    {
+        var peer = context.Connection.RemoteIpAddress;
+        context.Items[forwardedEvidenceKey] = new ForwardedEvidence(
+            peer,
+            ForwardedHeadersSetup.IsTrustedPeer(peer, trustedProxyIps, trustedNetworks));
+    }
+    await next();
+});
 app.UseForwardedHeaders();
+
+// Misconfigured proxy trust is otherwise invisible: untrusted peers have their headers ignored,
+// and a trusted proxy that omits X-Forwarded-Proto leaves Request.IsHttps false (account calls
+// then fail with a misleading HTTPS message). Log a throttled warning so deployment issues are
+// diagnosable without logging every request. Note: ForwardLimit=1 resolves only one hop; if an
+// upstream CDN/proxy sits in front of Render, verify the apparent client IP for rate limiting
+// (see docs/deployment-readiness.md) before changing the forwarding limit.
+var lastForwardedWarningUtc = DateTimeOffset.MinValue;
+var forwardedWarningLock = new object();
+app.Use(async (context, next) =>
+{
+    if (context.Items.TryGetValue(forwardedEvidenceKey, out var value) && value is ForwardedEvidence evidence)
+    {
+        string? warning = null;
+        if (!evidence.PeerTrusted)
+        {
+            warning = "Received forwarded headers from untrusted proxy {RemoteIp}; they were ignored. " +
+                      "Add the ingress proxy to ForwardedHeaders:KnownProxies or ForwardedHeaders:KnownNetworks (CIDR).";
+        }
+        else if (!context.Request.IsHttps)
+        {
+            warning = "Request from trusted proxy {RemoteIp} did not forward X-Forwarded-Proto: https; " +
+                      "Request.IsHttps remains false and HTTPS-only account endpoints will reject it.";
+        }
+
+        if (warning is not null)
+        {
+            var shouldWarn = false;
+            lock (forwardedWarningLock)
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (now - lastForwardedWarningUtc >= TimeSpan.FromMinutes(1))
+                {
+                    lastForwardedWarningUtc = now;
+                    shouldWarn = true;
+                }
+            }
+            if (shouldWarn)
+            {
+                app.Logger.LogWarning(warning, evidence.Peer?.ToString() ?? "unknown");
+            }
+        }
+    }
+
+    await next();
+});
+
+app.UseResponseCompression();
 
 // The in-process Web→API bridge (InternalAssertionHandler/Middleware) needs a shared
 // HMAC secret. Without it every UI data call (profile, lessons, generation) fails with
@@ -235,11 +313,16 @@ app.UseStaticFiles(new StaticFileOptions
         // a stale stylesheet across UI updates — which silently breaks responsive nav.
         // Force revalidation (cheap 304s via ETag) so updated CSS always wins.
         var name = ctx.File.Name;
-        if (name.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+        var extension = Path.GetExtension(name).ToLowerInvariant();
+        if (extension is ".css" or ".js" or ".svg")
         {
             ctx.Context.Response.Headers.CacheControl = "no-cache, must-revalidate";
+        }
+        else if (extension is ".woff2" or ".woff" or ".webp" or ".png" or ".jpg" or ".jpeg" or ".ico" or ".gif")
+        {
+            // Fonts and logo images change rarely and are not fingerprinted; a short public cache
+            // avoids re-downloading them on every visit without making updates permanently stale.
+            ctx.Context.Response.Headers.CacheControl = "public, max-age=604800";
         }
     }
 });
@@ -268,10 +351,7 @@ app.UseAuthorization();
 app.UseAntiforgery();
 app.UseRateLimiter();
 
-// Same Persian error envelope as the standalone Api host (spec §18).
-app.UseMiddleware<AI.TeachingAssistant.Api.Middleware.ErrorHandlingMiddleware>();
-
-app.MapControllers().RequireRateLimiting("general");
+app.MapControllers();
 app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
@@ -279,3 +359,6 @@ app.MapRazorComponents<App>()
 app.MapGet("/health/live", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 
 app.Run();
+
+/// <summary>Snapshot captured before ForwardedHeadersMiddleware rewrites headers/peer.</summary>
+internal sealed record ForwardedEvidence(System.Net.IPAddress? Peer, bool PeerTrusted);

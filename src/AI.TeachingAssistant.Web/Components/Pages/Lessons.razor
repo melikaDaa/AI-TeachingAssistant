@@ -15,21 +15,30 @@
 
 @if (_error is not null)
 {
-    <div class="error-banner" role="alert"><Icon Name="IconName.Bell" Size="17" /> @_error</div>
+    <div class="error-banner error-banner--action" role="alert">
+        <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_error</span>
+        <button type="button" class="btn ghost small" @onclick="LoadAsync" disabled="@_loading">تلاش دوباره</button>
+    </div>
 }
 
 @if (_lessons is null)
 {
-    <div class="empty"><span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>در حال بارگذاری...</div>
+    @if (_loading)
+    {
+        <div class="empty"><span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>در حال بارگذاری...</div>
+    }
 }
 else if (_lessons.Count == 0)
 {
-    <div class="empty">
-        <span class="big"><img src="assets/madrese-assistant.png" alt="" style="width:80px;height:80px" /></span>
-        <h2>هنوز محتوایی نساخته‌اید</h2>
-        <p>اولین محتوای آموزشی‌ات را با کمک من بساز.</p>
-        <a class="btn" href="/lessons/new"><Icon Name="IconName.Plus" Size="17" /> ساخت اولین محتوا</a>
-    </div>
+    @if (_error is null)
+    {
+        <div class="empty">
+            <span class="big"><img src="assets/madrese-assistant.webp" alt="" style="width:80px;height:80px" /></span>
+            <h2>هنوز محتوایی نساخته‌اید</h2>
+            <p>اولین محتوای آموزشی‌ات را با کمک من بساز.</p>
+            <a class="btn" href="/lessons/new"><Icon Name="IconName.Plus" Size="17" /> ساخت اولین محتوا</a>
+        </div>
+    }
 }
 else
 {
@@ -59,8 +68,8 @@ else
                 <span class="badge @DtoMapper.StatusKey(lesson.Status)">@PersianText.StatusLabel(DtoMapper.StatusKey(lesson.Status))</span>
                 <div class="actions">
                     <a class="btn small" href="@($"/lessons/{lesson.Id}")">مشاهده</a>
-                    <button type="button" class="link-danger" @onclick="() => ConfirmDeleteAsync(lesson.Id)">
-                        <Icon Name="IconName.Trash" Size="15" /> حذف
+                    <button type="button" class="link-danger" disabled="@(_deletingId is not null)" @onclick="() => ConfirmDeleteAsync(lesson.Id)">
+                        <Icon Name="IconName.Trash" Size="15" /> @(_deletingId == lesson.Id ? "در حال حذف…" : "حذف")
                     </button>
                 </div>
             </div>
@@ -71,37 +80,68 @@ else
 @code {
     private List<LessonSummaryDto>? _lessons;
     private string? _error;
+    private bool _loading;
+    private int? _deletingId;
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
     {
+        if (_loading) return;
+        _loading = true;
+        _error = null;
         try
         {
-            _lessons = await Api.GetLessonsAsync();
+            _lessons = await Api.GetLessonsAsync() ?? new();
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
-            _error = ex.Message;
+            _error = ApiFailureMessages.From(ex);
+        }
+        finally
+        {
+            _loading = false;
         }
     }
 
     private async Task ConfirmDeleteAsync(int id)
     {
-        if (!await JS.InvokeAsync<bool>("confirm", "آیا مطمئن هستید که می‌خواهید این درس را حذف کنید؟"))
+        if (_deletingId is not null) return;
+        bool confirmed;
+        try
+        {
+            confirmed = await JS.InvokeAsync<bool>("confirm", "آیا مطمئن هستید که می‌خواهید این درس را حذف کنید؟");
+        }
+        catch
+        {
+            _error = "امکان نمایش پیام تأیید نبود. لطفاً صفحه را دوباره بارگذاری کنید.";
             return;
-        await DeleteAsync(id);
-    }
+        }
+        if (!confirmed) return;
 
-    private async Task DeleteAsync(int id)
-    {
+        _deletingId = id;
         _error = null;
         try
         {
             await Api.DeleteLessonAsync(id);
-            _lessons = await Api.GetLessonsAsync();
+            // Remove the row immediately so a failed list refresh can't leave a phantom lesson.
+            _lessons?.RemoveAll(l => l.Id == id);
+            try
+            {
+                _lessons = await Api.GetLessonsAsync() ?? new();
+            }
+            catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+            {
+                _error = "درس حذف شد، اما به‌روزرسانی فهرست ممکن نشد. " + ApiFailureMessages.From(ex);
+            }
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
-            _error = ex.Message;
+            _error = ApiFailureMessages.From(ex);
+        }
+        finally
+        {
+            _deletingId = null;
         }
     }
 }

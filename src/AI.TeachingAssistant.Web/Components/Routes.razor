@@ -1,24 +1,83 @@
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
 <CascadingAuthenticationState>
-<Router AppAssembly="typeof(Program).Assembly">
-    <Found Context="routeData">
-        @if (routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Index) ||
-             routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Account) ||
-             routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Login) ||
-             routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Register) ||
-             routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.ForgotPassword) ||
-             routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.ResetPassword))
-        {
-            <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
-        }
-        else
-        {
-        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
-            <NotAuthorized>
-                <RedirectToAccount />
-            </NotAuthorized>
-        </AuthorizeRouteView>
-        }
-        <FocusOnNavigate RouteData="routeData" Selector="h1" />
-    </Found>
-</Router>
+<ErrorBoundary>
+    <ChildContent>
+            <Router AppAssembly="typeof(App).Assembly">            <Found Context="routeData">
+                @if (routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Index) ||
+                     routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Account) ||
+                     routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Login) ||
+                     routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.Register) ||
+                     routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.ForgotPassword) ||
+                     routeData.PageType == typeof(AI.TeachingAssistant.Web.Components.Pages.ResetPassword))
+                {
+                    <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+                }
+                else
+                {
+                    <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+                        <Authorizing>
+                            <div class="empty" role="status" aria-live="polite">
+                                <span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>
+                                در حال بررسی حساب کاربری...
+                            </div>
+                        </Authorizing>
+                        <NotAuthorized>
+                            <RedirectToAccount />
+                        </NotAuthorized>
+                    </AuthorizeRouteView>
+                }
+                <FocusOnNavigate RouteData="routeData" Selector="h1" />
+            </Found>
+            <NotFound>
+                <main class="page">
+                    <div class="empty" role="alert">
+                        <span class="big"><Icon Name="IconName.Bulb" Size="26" /></span>
+                        <h2>این صفحه پیدا نشد</h2>
+                        <p>نشانی وارد شده وجود ندارد یا جابه‌جا شده است.</p>
+                        <div class="reconnect-actions">
+                            <a class="btn" href="/">بازگشت به داشبورد</a>
+                            <a class="btn ghost" href="/lessons">محتوای من</a>
+                        </div>
+                    </div>
+                </main>
+            </NotFound>
+        </Router>
+    </ChildContent>
+    <ErrorContent Context="ex">
+        <main class="page">
+            <div class="empty" role="alert">
+                <span class="big"><Icon Name="IconName.Bell" Size="26" /></span>
+                <h2>مشکلی در نمایش این صفحه پیش آمد</h2>
+                <p>لطفاً صفحه را دوباره بارگذاری کنید. اگر مشکل ادامه داشت چند لحظه بعد دوباره تلاش کنید.</p>
+                <div class="reconnect-actions">
+                    <a class="btn" href="@CurrentPageUri">بارگذاری دوباره</a>
+                    <a class="btn ghost" href="/">بازگشت به داشبورد</a>
+                </div>
+            </div>
+        </main>
+    </ErrorContent>
+</ErrorBoundary>
 </CascadingAuthenticationState>
+
+@code {
+    private string CurrentPageUri => string.IsNullOrWhiteSpace(Navigation.Uri) ? "/" : Navigation.Uri;
+    private bool _readyNotified;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _readyNotified) return;
+        _readyNotified = true;
+        try
+        {
+            // OnAfterRender never runs during prerendering; reaching here means the interactive
+            // circuit has rendered, so the startup "connecting" bar can be hidden.
+            await JS.InvokeVoidAsync("madreseAppReady");
+        }
+        catch (JSException)
+        {
+            // The startup bar is best-effort UI; never break rendering if JS interop fails.
+        }
+    }
+}

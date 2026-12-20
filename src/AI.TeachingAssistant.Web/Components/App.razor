@@ -7,19 +7,73 @@
     <title>مدرس‌یار — دستیار هوشمند معلم</title>
     <base href="/" />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="stylesheet" href="app.css?v=3" />
-    <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet" />
+    <link rel="preload" href="fonts/Vazirmatn-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="app.css?v=4" />
     <HeadOutlet @rendermode="new InteractiveServerRenderMode(prerender: true)" />
 </head>
 
 <body>
     <Routes @rendermode="new InteractiveServerRenderMode(prerender: true)" />
-    <script src="_framework/blazor.web.js"></script>
+
+    <div id="madrese-connecting" role="status" aria-live="polite">
+        <span class="connect-dot" aria-hidden="true"></span>
+        در حال آماده‌سازی صفحه… لطفاً چند لحظه صبر کنید.
+    </div>
+
+    <div id="blazor-error-ui" role="alert">
+        <span class="error-ui-text">خطایی در برنامه رخ داد. لطفاً صفحه را دوباره بارگذاری کنید.</span>
+        <a href="" class="reload">بارگذاری دوباره</a>
+        <a class="dismiss" role="button" tabindex="0" aria-label="بستن پیام خطا">✕</a>
+    </div>
+
+    <div id="components-reconnect-modal" class="components-reconnect-hide" role="alertdialog" aria-live="assertive" aria-label="وضعیت اتصال به سرور">
+        <div class="reconnect-card">
+            <div class="reconnect-state reconnect-show">
+                <span class="reconnect-spinner" aria-hidden="true"></span>
+                <strong>ارتباط با سرور برقرار می‌شود…</strong>
+                <p>لطفاً چند لحظه صبر کنید.</p>
+            </div>
+            <div class="reconnect-state reconnect-retrying">
+                <span class="reconnect-spinner" aria-hidden="true"></span>
+                <strong>در حال تلاش دوباره برای اتصال…</strong>
+                <p>تلاش <b id="components-reconnect-current-attempt">1</b> از <b id="components-reconnect-max-retries">30</b> — تلاش بعدی تا <b id="components-seconds-to-next-attempt">0</b> ثانیه دیگر.</p>
+            </div>
+            <div class="reconnect-state reconnect-failed">
+                <strong>اتصال به سرور برقرار نشد</strong>
+                <p>اتصال اینترنت خود را بررسی کنید و دوباره تلاش کنید.</p>
+                <div class="reconnect-actions">
+                    <button type="button" class="btn small" onclick="window.Blazor && window.Blazor.reconnect && window.Blazor.reconnect()">تلاش دوباره</button>
+                    <button type="button" class="btn ghost small" onclick="location.reload()">بارگذاری صفحه</button>
+                </div>
+            </div>
+            <div class="reconnect-state reconnect-paused">
+                <strong>اتصال موقتاً متوقف شده است</strong>
+                <p>لطفاً صبر کنید تا ارتباط دوباره برقرار شود.</p>
+            </div>
+            <div class="reconnect-state reconnect-rejected">
+                <strong>نشست شما به پایان رسیده است</strong>
+                <p>برای ادامه کار، صفحه را دوباره بارگذاری کنید و وارد شوید.</p>
+                <div class="reconnect-actions">
+                    <button type="button" class="btn small" onclick="location.reload()">بارگذاری دوباره صفحه</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="_framework/blazor.web.js" autostart="false"></script>
     <script>
         window.madreseAuthRequest = async function (url, payload) {
+            const controller = new AbortController();
+            const timeout = setTimeout(function () { controller.abort(); }, 30000);
             try {
-                const csrfResponse = await fetch('/api/account/csrf', { credentials: 'same-origin', cache: 'no-store' });
-                if (!csrfResponse.ok) return { status: csrfResponse.status, body: await csrfResponse.text() };
+                const csrfResponse = await fetch('/api/account/csrf', {
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    signal: controller.signal
+                });
+                if (!csrfResponse.ok) {
+                    return { status: csrfResponse.status, body: await csrfResponse.text(), error: '' };
+                }
                 const csrf = await csrfResponse.json();
                 const headers = { 'Content-Type': 'application/json' };
                 if (csrf.token) headers['X-CSRF-TOKEN'] = csrf.token;
@@ -27,17 +81,37 @@
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: headers,
-                    body: payload === null ? null : JSON.stringify(payload)
+                    body: payload === null ? null : JSON.stringify(payload),
+                    signal: controller.signal
                 });
-                return { status: response.status, body: await response.text() };
-            } catch {
-                return { status: 0, body: '' };
+                return { status: response.status, body: await response.text(), error: '' };
+            } catch (e) {
+                return {
+                    status: 0,
+                    body: '',
+                    error: e && e.name === 'AbortError' ? 'timeout' : 'network'
+                };
+            } finally {
+                clearTimeout(timeout);
             }
         };
 
         window.madreseLogout = async function () {
-            const result = await window.madreseAuthRequest('/api/account/logout', null);
-            return result.status;
+            const controller = new AbortController();
+            const timeout = setTimeout(function () { controller.abort(); }, 15000);
+            try {
+                const response = await fetch('/api/account/logout', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    signal: controller.signal
+                });
+                return response.status;
+            } catch (e) {
+                return 0;
+            } finally {
+                clearTimeout(timeout);
+            }
         };
 
         window.copyToClipboard = async function (text) {
@@ -64,6 +138,93 @@
             var closeBtn = shell.querySelector('.drawer-close');
             if (closeBtn) closeBtn.click();
         });
+
+        (function () {
+            var connectBar = document.getElementById('madrese-connecting');
+            var appReady = false;
+            var startupTimer = null;
+
+            function showConnecting() {
+                if (connectBar) connectBar.classList.add('show');
+            }
+            function hideConnecting() {
+                if (connectBar) connectBar.classList.remove('show');
+            }
+            function hideStartupError() {
+                var ui = document.getElementById('blazor-error-ui');
+                if (ui && ui.dataset.startupError === 'true') {
+                    ui.style.display = 'none';
+                    delete ui.dataset.startupError;
+                }
+            }
+            function wireErrorUiActions(ui) {
+                if (!ui || ui.dataset.actionsWired === 'true') return;
+                ui.dataset.actionsWired = 'true';
+                ui.querySelectorAll('.reload').forEach(function (el) {
+                    el.onclick = function (e) {
+                        e.preventDefault();
+                        window.location.reload();
+                    };
+                });
+                ui.querySelectorAll('.dismiss').forEach(function (el) {
+                    function dismiss(e) {
+                        if (e) e.preventDefault();
+                        var current = document.getElementById('blazor-error-ui');
+                        if (!current) return;
+                        current.style.display = 'none';
+                        delete current.dataset.startupError;
+                    }
+                    el.onclick = dismiss;
+                    el.addEventListener('keydown', function (e) {
+                        if (e.key === 'Enter' || e.key === ' ') dismiss(e);
+                    });
+                });
+            }
+            function showStartupFailure() {
+                hideConnecting();
+                var ui = document.getElementById('blazor-error-ui');
+                if (!ui) return;
+                wireErrorUiActions(ui);
+                var text = ui.querySelector('.error-ui-text');
+                if (text) {
+                    text.textContent = 'ارتباط با سرور برقرار نشد. لطفاً اتصال اینترنت را بررسی کنید و صفحه را دوباره بارگذاری کنید.';
+                }
+                ui.dataset.startupError = 'true';
+                ui.style.display = 'block';
+            }
+
+            // Routes.razor calls madreseAppReady() on its first interactive render.
+            // Blazor.start() returns undefined in .NET 10, so readiness cannot be inferred from it.
+            window.madreseAppReady = function () {
+                appReady = true;
+                if (startupTimer !== null) {
+                    clearTimeout(startupTimer);
+                    startupTimer = null;
+                }
+                hideConnecting();
+                hideStartupError();
+            };
+
+            if (!window.Blazor || typeof window.Blazor.start !== 'function') {
+                showStartupFailure();
+                return;
+            }
+
+            // Prerendered HTML looks ready before the interactive circuit connects; tell the
+            // teacher the page is still preparing instead of silently dropping early clicks.
+            showConnecting();
+            startupTimer = setTimeout(function () {
+                startupTimer = null;
+                if (!appReady) showStartupFailure();
+            }, 20000);
+            try {
+                Promise.resolve(window.Blazor.start()).catch(function () {
+                    if (!appReady) showStartupFailure();
+                });
+            } catch (e) {
+                if (!appReady) showStartupFailure();
+            }
+        })();
     </script>
 </body>
 

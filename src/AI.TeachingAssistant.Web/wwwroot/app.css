@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("fonts/Vazirmatn-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* ============================================================
    مدرس‌یار — دستیار هوشمند معلم
    Design System: "Premium AI Educational Platform" (RTL-first)
@@ -1403,3 +1411,110 @@ h1:focus, h2:focus, h3:focus, h4:focus { outline: none; }
 @media (max-width:760px) { .usage-dashboard--modern .usage-summary, .usage-skeleton-grid { grid-template-columns:1fr; } .quota-card__body { grid-template-columns:minmax(105px,.7fr) minmax(140px,1.3fr); } }
 @media (max-width:480px) { .usage-dashboard--modern { padding:.9rem; border-radius:17px; } .quota-card { padding:1rem; } .quota-card__body { grid-template-columns:1fr; gap:.65rem; padding:.9rem 0 .7rem; } .quota-donut { width:132px; } .quota-stats { width:100%; } .usage-error { align-items:stretch; flex-direction:column; } .usage-error__retry { align-self:flex-start; } }
 @media (prefers-reduced-motion:reduce) { .quota-card, .quota-progress > span { transition:none; } .quota-card:hover { transform:none; } .quota-donut__value { animation:none; } .sk::after { animation:none; } }
+
+/* ============================================================
+   Blazor error / connection feedback
+   ============================================================ */
+.logout-form { display: inline-flex; margin: 0; }
+.error-banner--action { justify-content: space-between; flex-wrap: wrap; }
+.error-banner__text { display: inline-flex; align-items: center; gap: var(--space-2); }
+.error-banner .btn.ghost { border-color: rgba(127, 29, 29, .25); color: inherit; background: rgba(255, 255, 255, .55); }
+.error-banner .btn.ghost:hover { background: #fff; color: var(--danger-dark); }
+
+#madrese-connecting {
+  display: none;
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 1250;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: .55rem 1rem;
+  border-top: 1px solid var(--primary-50);
+  background: var(--primary-50);
+  color: var(--primary-dark);
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, .08);
+  font-family: var(--font);
+  font-size: var(--text-sm);
+  line-height: 1.8;
+  text-align: center;
+}
+#madrese-connecting.show { display: flex; }
+#madrese-connecting .connect-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex: none;
+}
+
+#blazor-error-ui {
+  display: none;
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 1200;
+  padding: .75rem 1rem;
+  border-top: 1px solid #FDE68A;
+  background: #FEF3C7;
+  color: #7C2D12;
+  box-shadow: 0 -6px 20px rgba(15, 23, 42, .12);
+  font-family: var(--font);
+  font-size: var(--text-sm);
+  line-height: 1.8;
+  text-align: center;
+}
+#blazor-error-ui .error-ui-text { margin-inline-end: .5rem; }
+#blazor-error-ui .reload { color: var(--primary-dark); font-weight: 800; margin-inline-start: .35rem; }
+#blazor-error-ui .dismiss { cursor: pointer; margin-inline-start: .75rem; color: #92400E; font-weight: 800; }
+
+#components-reconnect-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, .45);
+  backdrop-filter: blur(2px);
+}
+#components-reconnect-modal.components-reconnect-show,
+#components-reconnect-modal.components-reconnect-retrying,
+#components-reconnect-modal.components-reconnect-failed,
+#components-reconnect-modal.components-reconnect-paused,
+#components-reconnect-modal.components-reconnect-resume-failed,
+#components-reconnect-modal.components-reconnect-rejected { display: flex; }
+.reconnect-card {
+  width: min(100%, 430px);
+  padding: 1.6rem 1.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--body);
+  box-shadow: var(--shadow-xl);
+  font-family: var(--font);
+  text-align: center;
+}
+.reconnect-state { display: none; }
+#components-reconnect-modal.components-reconnect-show .reconnect-show,
+#components-reconnect-modal.components-reconnect-retrying .reconnect-retrying,
+#components-reconnect-modal.components-reconnect-failed .reconnect-failed,
+#components-reconnect-modal.components-reconnect-paused .reconnect-paused,
+#components-reconnect-modal.components-reconnect-resume-failed .reconnect-failed,
+#components-reconnect-modal.components-reconnect-rejected .reconnect-rejected { display: block; }
+#components-reconnect-modal.components-reconnect-retrying .reconnect-show { display: none; }
+.reconnect-state strong { display: block; color: var(--ink); font-size: var(--text-lg); font-weight: 800; margin-bottom: .35rem; }
+.reconnect-state p { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: 1.9; }
+.reconnect-spinner {
+  display: inline-block;
+  width: 34px;
+  height: 34px;
+  margin-bottom: .75rem;
+  border: 3px solid var(--primary-50);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: auth-spin .8s linear infinite;
+}
+.reconnect-actions { display: flex; gap: .6rem; justify-content: center; flex-wrap: wrap; margin-top: 1rem; }
+@media (prefers-reduced-motion: reduce) { .reconnect-spinner { animation-duration: 2s; } }

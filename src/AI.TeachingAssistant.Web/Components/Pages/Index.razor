@@ -22,7 +22,7 @@
         </div>
     </div>
     <div class="hero-art" aria-hidden="true">
-        <img src="assets/madrese-assistant.png" alt="" />
+        <img src="assets/madrese-assistant.webp" alt="" />
     </div>
 </section>
 
@@ -103,57 +103,81 @@
 @if (!_isAuthenticated)
 {
     <div class="empty">
-        <span class="big"><img src="assets/madrese-assistant.png" alt="" style="width:80px;height:80px" /></span>
+        <span class="big"><img src="assets/madrese-assistant.webp" alt="" style="width:80px;height:80px" /></span>
         <h2>برای دیدن محتوای شخصی وارد شوید</h2>
         <p>صفحه اصلی و معرفی امکانات برای همه در دسترس است. برای ساخت یا مشاهده محتوای خود وارد حساب شوید.</p>
         <a class="btn" href="/account/login">ورود</a>
         <a class="btn ghost" href="/account/register">ساخت حساب</a>
     </div>
 }
-else if (_lessons is null)
-{
-    <div class="empty"><span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>در حال بارگذاری...</div>
-}
-else if (_lessons.Count == 0)
-{
-    <div class="empty">
-        <span class="big"><img src="assets/madrese-assistant.png" alt="" style="width:80px;height:80px" /></span>
-        <h2>هنوز محتوایی نساخته‌اید</h2>
-        <p>اولین محتوای آموزشی‌ات را با کمک من بساز.</p>
-        <a class="btn" href="/lessons/new"><Icon Name="IconName.Plus" Size="17" /> ساخت اولین محتوا</a>
-    </div>
-}
 else
 {
-    <div class="grid">
-        @foreach (var lesson in _lessons.Take(4))
+    @if (_lessonsError is not null)
+    {
+        <div class="error-banner error-banner--action" role="alert">
+            <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_lessonsError</span>
+            <button type="button" class="btn ghost small" @onclick="LoadLessonsAsync" disabled="@_lessonsLoading">تلاش دوباره</button>
+        </div>
+    }
+
+    @if (_lessons is null)
+    {
+        @if (_lessonsLoading)
         {
-            <a class="lesson-row" href="@($"/lessons/{lesson.Id}")">
-                <span class="card-icon" style="pointer-events:none; padding:.6rem; border-radius:var(--radius)" aria-hidden="true">
-                    <span style="width:2.2rem; height:2.2rem; display:inline-flex; align-items:center; justify-content:center; background:var(--primary-50); color:var(--primary); border-radius:var(--radius-sm)">
-                        <Icon Name="IconName.Lesson" Size="18" />
-                    </span>
-                </span>
-                <span class="grow">
-                    <h3>@lesson.Title</h3>
-                    <div class="meta">
-                        <span>@lesson.Subject</span>
-                        <span>·</span>
-                        <span>پایه @lesson.Grade</span>
-                        <span>·</span>
-                        <span><Icon Name="IconName.Time" Size="14" /> @lesson.DurationMinutes.ToPersianDigits() دقیقه</span>
-                    </div>
-                </span>
-                <span class="badge @DtoMapper.StatusKey(lesson.Status)">@PersianText.StatusLabel(DtoMapper.StatusKey(lesson.Status))</span>
-            </a>
+            <div class="empty"><span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>در حال بارگذاری...</div>
         }
-    </div>
+    }
+    else if (_lessons.Count == 0)
+    {
+        @if (_lessonsError is null)
+        {
+            <div class="empty">
+                <span class="big"><img src="assets/madrese-assistant.webp" alt="" style="width:80px;height:80px" /></span>
+                <h2>هنوز محتوایی نساخته‌اید</h2>
+                <p>اولین محتوای آموزشی‌ات را با کمک من بساز.</p>
+                <a class="btn" href="/lessons/new"><Icon Name="IconName.Plus" Size="17" /> ساخت اولین محتوا</a>
+            </div>
+        }
+    }
+    else
+    {
+        @if (_lessonsStale)
+        {
+            <p class="page-sub" role="status">نمایش آخرین فهرست ذخیره‌شده؛ به‌روزرسانی ممکن نشد.</p>
+        }
+        <div class="grid">
+            @foreach (var lesson in _lessons.Take(4))
+            {
+                <a class="lesson-row" href="@($"/lessons/{lesson.Id}")">
+                    <span class="card-icon" style="pointer-events:none; padding:.6rem; border-radius:var(--radius)" aria-hidden="true">
+                        <span style="width:2.2rem; height:2.2rem; display:inline-flex; align-items:center; justify-content:center; background:var(--primary-50); color:var(--primary); border-radius:var(--radius-sm)">
+                            <Icon Name="IconName.Lesson" Size="18" />
+                        </span>
+                    </span>
+                    <span class="grow">
+                        <h3>@lesson.Title</h3>
+                        <div class="meta">
+                            <span>@lesson.Subject</span>
+                            <span>·</span>
+                            <span>پایه @lesson.Grade</span>
+                            <span>·</span>
+                            <span><Icon Name="IconName.Time" Size="14" /> @lesson.DurationMinutes.ToPersianDigits() دقیقه</span>
+                        </div>
+                    </span>
+                    <span class="badge @DtoMapper.StatusKey(lesson.Status)">@PersianText.StatusLabel(DtoMapper.StatusKey(lesson.Status))</span>
+                </a>
+            }
+        </div>
+    }
 }
 
 @code {
     private List<LessonSummaryDto>? _lessons;
     private string? _teacherName;
     private bool _isAuthenticated;
+    private bool _lessonsLoading;
+    private bool _lessonsStale;
+    private string? _lessonsError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -169,13 +193,34 @@ else
                 _teacherName = string.IsNullOrWhiteSpace(first) ? null : first;
             }
         }
-        catch
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
+            // The greeting is optional; the lesson list below carries its own error state.
         }
 
-        try { _lessons = await Api.GetLessonsAsync() ?? new(); }
-        catch { _lessons = new(); }
+        await LoadLessonsAsync();
     }
 
-    private string ProtectedLink(string target) => _isAuthenticated ? target : $"/account?returnUrl={Uri.EscapeDataString(target)}";
+    private async Task LoadLessonsAsync()
+    {
+        if (_lessonsLoading) return;
+        _lessonsLoading = true;
+        _lessonsError = null;
+        try
+        {
+            _lessons = await Api.GetLessonsAsync() ?? new();
+            _lessonsStale = false;
+        }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+        {
+            _lessonsError = ApiFailureMessages.From(ex);
+            _lessonsStale = _lessons is not null;
+        }
+        finally
+        {
+            _lessonsLoading = false;
+        }
+    }
+
+    private string ProtectedLink(string target) => _isAuthenticated ? target : $"/account/login?returnUrl={Uri.EscapeDataString(target)}";
 }

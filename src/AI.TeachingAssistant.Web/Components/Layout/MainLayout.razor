@@ -102,13 +102,19 @@
                 <span class="avatar"><Icon Name="IconName.Teacher" Size="15" /></span>
                 @_teacherName
             </a>
-            <button class="btn ghost" @onclick="LogoutAsync">خروج</button>
+            <button class="btn ghost" @onclick="LogoutAsync" disabled="@_loggingOut">@(_loggingOut ? "در حال خروج…" : "خروج")</button>
               </Authorized>
               <NotAuthorized><a class="btn" href="/account/login">ورود</a></NotAuthorized>
             </AuthorizeView>
         </header>
 
         <main class="page">
+            @if (_logoutError is not null)
+            {
+                <div class="error-banner" role="alert">
+                    <Icon Name="IconName.Bell" Size="17" /> @_logoutError
+                </div>
+            }
             @Body
         </main>
 
@@ -135,13 +141,22 @@
     {
         _pageTitle = ResolveTitle();
         _drawerOpen = false;
-        _ = RefreshAuthenticationAsync();
+        _logoutError = null;
+        _ = RefreshAuthenticationSafeAsync();
     }
 
-    private async Task RefreshAuthenticationAsync()
+    private async Task RefreshAuthenticationSafeAsync()
     {
-        _authenticated = (await Authentication.GetAuthenticationStateAsync()).User.Identity?.IsAuthenticated == true;
-        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var state = await Authentication.GetAuthenticationStateAsync();
+            _authenticated = state.User.Identity?.IsAuthenticated == true;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch
+        {
+            // Navigation can race with circuit disposal; authorization re-renders through routing.
+        }
     }
 
     private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
@@ -149,6 +164,8 @@
     private void CloseDrawer() => _drawerOpen = false;
 
     private bool _authenticated;
+    private bool _loggingOut;
+    private string? _logoutError;
 
     private string ProtectedLink(string target) => _authenticated
         ? target
@@ -181,7 +198,28 @@
 
     private async Task LogoutAsync()
     {
-        try { await JS.InvokeAsync<int>("madreseLogout"); } catch { }
-        Nav.NavigateTo("/account/login", forceLoad: true);
+        if (_loggingOut) return;
+        _loggingOut = true;
+        _logoutError = null;
+        try
+        {
+            var status = await JS.InvokeAsync<int>("madreseLogout");
+            if (status is 200 or 204 or 302 or 401)
+            {
+                Nav.NavigateTo("/account/login", forceLoad: true);
+                return;
+            }
+            _logoutError = status == 0
+                ? "ارتباط با سرور برقرار نشد. لطفاً دوباره تلاش کنید."
+                : "خروج انجام نشد. لطفاً دوباره تلاش کنید.";
+        }
+        catch
+        {
+            _logoutError = "خروج انجام نشد. لطفاً صفحه را دوباره بارگذاری کنید.";
+        }
+        finally
+        {
+            _loggingOut = false;
+        }
     }
 }

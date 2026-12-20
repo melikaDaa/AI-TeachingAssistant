@@ -32,8 +32,8 @@ MVP — فعال و قابل دمو. جریان کامل «ساخت درس → �
 - **Blazor Server** برای UI (فایل `App.razor` رندر ترکیبی `InteractiveServerRenderMode(prerender: true)` را ثبت می‌کند — صفحات اول SSR می‌شوند و بعد وارد Circuit تعاملی می‌شوند)
 - **EF Core 10 + SQLite** (`madreseai.db`)
 - **Runtime قرارداد پروژه: .NET 10 (LTS)** — ارتقا از .NET 9 در **۱۶ دسامبر ۲۰۲۶** انجام و تأیید شد (build + ۲۳۶ تست + smoke احراز‌هویت‌شده). SDK با `global.json` پین شده (`10.0.100`, `rollForward: latestFeature`) و `dotnet-ef` در `.config/dotnet-tools.json` نسخه ۱۰ است. **بازگشت به .NET 9 مجاز نیست** (پشتیبانی در ۱۰ نوامبر ۲۰۲۶ پایان یافت) و مهاجرت به .NET 11 هم بدون بررسی وضعیت STS انجام نشود.
-- **xUnit** برای تست (`src/AI.TeachingAssistant.Tests` — ۲۳۶ کیس تست)
-- فونت **Vazirmatn** از CDN؛ **بدون** کتابخانه UI ثالث (CSS سفارشی در `src/AI.TeachingAssistant.Web/wwwroot/app.css`)
+- **xUnit** برای تست (`src/AI.TeachingAssistant.Tests` — ۲۷۷ کیس تست؛ شامل `WebPipelineTests` روی `WebApplicationFactory` برای health/asset/compression/cache/forwarded headers/rate limit/no-store)
+- فونت **Vazirmatn** به‌صورت self-hosted در `src/AI.TeachingAssistant.Web/wwwroot/fonts/Vazirmatn-Variable.woff2` (+ `OFL-Vazirmatn.txt`) — بدون CDN خارجی؛ لوگو `wwwroot/assets/madrese-assistant.webp`؛ **بدون** کتابخانه UI ثالث (CSS سفارشی در `src/AI.TeachingAssistant.Web/wwwroot/app.css`)
 
 ## Current Architecture
 
@@ -89,6 +89,9 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 - **RTL فارسی سراسری** (`<html lang="fa" dir="rtl">` در `App.razor`)
 - کامپوننت‌ها با `MadreseAIApiClient` تایپ‌شده با API حرف می‌زنند؛ entity مستقیماً به UI نمی‌رسد
 - اتصال text inputها با `@bind-value:event="oninput"` است — این الگو را بازگردان نکن (باگ blur-race قبلاً با آن رفع شده)
+- خطاهای مورد انتظار API/شبکه در صفحات UI با `Services/ApiFailureMessages.cs` (`MadreseAIApiException`، `HttpRequestException`، `OperationCanceledException`) گرفته و به‌صورت پیام فارسی + دکمه «تلاش دوباره» نمایش داده می‌شوند؛ آن‌ها را به حالت خالی/موفقیت تبدیل نکن و `MadreseAIApiClient` را برای wrapping تغییر نده (تست‌های propagation به آن وابسته‌اند)
+- ورود/ثبت‌نام از `window.madreseAuthRequest` (fetch با timeout ۳۰ ثانیه) و خروج از `window.madreseLogout` (fetch POST `/api/account/logout` با timeout ۱۵ ثانیه، بدون CSRF) استفاده می‌کنند؛ خروج باید browser-side بماند تا کوکی پاک شود. زمان‌های انتظار/خطای شبکه در `AuthPageErrors.Describe` به پیام فارسی تبدیل می‌شوند
+- `Routes.razor` شامل `ErrorBoundary`، `NotAuthorized`/`Authorizing` و صفحه ۴۰۴ فارسی است؛ UI خطای `#blazor-error-ui`، نوار `#madrese-connecting` (نمایش هنگام شروع تا اولین رندر تعاملی که `Routes.razor` با `madreseAppReady()` اعلام می‌کند؛ چون `Blazor.start()` در .NET 10 Promise برنمی‌گرداند)، modal فارسی reconnect و fallback خطای startup (۲۰ ثانیه) در `App.razor` است. فونت/لوگو را از CDN خارجی یا PNG سنگین برنگردان
 - طراحی سیستم فعلی: `docs/design-system.md` — نام کلاس‌های CSS قرارداد صفحات است؛ تغییر نام کلاس یعنی شکستن صفحات
 
 ## Backend Rules
@@ -97,6 +100,9 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 - خطاها به‌صورت `ValidationException` (400 با پیام فارسی) یا از `ErrorHandlingMiddleware` (500 عمومی فارسی) — استک‌تریس هرگز به کاربر نمی‌رسد
 - تولید محتوا هرگز داخل Controller انجام نمی‌شود؛ همیشه از صف job می‌گذرد
 - Endpoint های تولید rate-limited هستند (`"ai"`: 20 درخواست/دقیقه)
+- Rate limiting هر دو host از `Api/RateLimiting/RateLimitingSetup.cs` (`AddMadreseyarRateLimiting`) می‌آید: policyهای action-level `general` (300/min)، `ai` (20/min) و `auth` (10/min). `GlobalLimiter` ثبت نکن — ASP.NET Core آن را **علاوه بر** policy endpoint اجرا می‌کند و مصرف دوگانه/زودهنگام 429 می‌سازد؛ به‌جای آن controllerهای بدون policy خاص با `[EnableRateLimiting("general")]` علامت‌گذاری شده‌اند و با `MapControllers().RequireRateLimiting(...)` attributeهای action را override نکن. Partition key برای کاربر احراز‌شده `user:{teacherId}` و در غیر این صورت IP است؛ رد درخواست 429 با `Retry-After: 60` و JSON فارسی برمی‌گرداند
+- Forwarded headers در `Web/Program.cs` فقط از proxyهای معتمد (`ForwardedHeaders:KnownProxies` IP literal و/یا `ForwardedHeaders:KnownNetworks` CIDR با prefix ≥ 1، `ForwardLimit=1`، فقط X-Forwarded-For/Proto) پذیرفته می‌شود؛ allowlist دقیق است و default loopbackهای framework پاک می‌شوند. Production بدون حداقل یکی از این دو startup را متوقف می‌کند؛ هدر forwarded از peer نامعتمد یا نبود `X-Forwarded-Proto: https` از proxy معتمد با لاگ هشدار throttled (حداکثر ۱/دقیقه) گزارش می‌شود. `ForwardLimit=1` فقط یک hop را حل می‌کند؛ در زنجیره CDN→Render، partition key ناشناس می‌تواند IP CDN باشد — پیش از افزایش limit باید hopها را allowlist کنید و ابتدا زنجیره واقعی را تأیید کنید
+- Response compression (Brotli/Gzip، فعال برای HTTPS) و cache header ایستا در Web فعال است: `.css/.js/.svg` → `no-cache, must-revalidate`؛ `.woff2/.webp/...` → `public, max-age=604800` (برای فایل‌های `UseStaticFiles`؛ assetهای fingerprinted `_framework/*` کش خود را از `MapStaticAssets` دارند). پاسخ‌های `/api/*` به‌صورت پیش‌فرض `Cache-Control: no-store` دارند. `ErrorHandlingMiddleware` بیرونی‌ترین middleware است تا خطاهای middlewareهای دیگر هم پاسخ JSON فارسی بگیرند و روی abort کلاینت پاسخ ثانویه نمی‌نویسد
 
 ## UI/UX Rules
 
@@ -108,7 +114,7 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 ## Important Constraints
 
 - **Authentication: ایمیل/گذرواژه با کوکی (جزئیات `docs/email-password-auth.md`)** — لاگین/ثبت‌نام با CSRF و rate limit؛ داده‌های هر معلم از طریق پل HMAC داخلی با `teacher_id` جداسازی می‌شود
-- **Provider واقعی: xKiro** — فعال‌سازی فقط با env (`AI_PROVIDER=xkiro`)؛ بدون کلید، سیستم روی Mock می‌ماند
+- **Provider واقعی: xKiro** — فعال‌سازی فقط با env (`AI_PROVIDER=xkiro`)؛ در Production نبود کلید یا provider نامعتبر startup را متوقف می‌کند و Mock فقط در Development است
 - **Secret فقط از Environment/Secret Manager** — هرگز در appsettings، git، log، exception یا frontend؛ `InternalAssertion:Secret` برای پل داخلی الزامی است (بدون آن همه داده‌ها 401/500 می‌شود)
 - **PostgreSQL / Redis / RAG / Vector DB / PDF / Google Flow API وجود ندارند**
 - Contract های عددی بخش‌ها (`ContentTypes`: 1=طرح درس ... 6=پرامپت ویدئو) قرارداد پایدار API هستند
@@ -127,7 +133,7 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 
 - قبل از تغییر، کد موجود را بخوان؛ ساختار موجود را دوباره نساز
 - Current را با Future قاطی نکن؛ چیزهای پیاده‌نشده را پیاده‌شده گزارش نکن
-- بعد از هر تغییر: `dotnet build` + `dotnet test` (۲۳۶ کیس؛ اجرای اخیر پس از ارتقا به .NET 10: ۲۳۶ سبز، ۰ شکست)
+- بعد از هر تغییر: `dotnet build` + `dotnet test` (۲۷۷ کیس؛ اجرای اخیر: ۲۷۷ سبز، ۰ شکست)
 - برای push فقط در صورت درخواست صریح کاربر از ساب‌ایجنت `branch-pusher` استفاده کن؛ مقصد مجاز فعلی `audit/pre-release` است و هرگز به `main` پوش نکن. جزئیات safety در `.opencode/agents/branch-pusher.md` است. اگر شاخه جاری مقصد نیست، خودکار شاخه را عوض نکن و از کاربر بخواه شاخه درست را checkout کند.
 - فلو دمو کامل باید همیشه سالم بماند: Home → ساخت محتوای جدید → فرم → انتخاب محتوا → Generate → مشاهده بسته → ویرایش/کپی/تولید مجدد → درس‌های من → بازگشایی
 - **هدف فریم‌ورک ثابت است:** `TargetFramework` همه پروژه‌ها `net10.0` و همه پکیج‌های Microsoft روی ماژور ۱۰ پین‌شده‌اند (نسخه فعلی `10.0.16`). نسخه شناور (`10.0.*`) یا بازگشت به ماژور ۹ اضافه نکن؛ برای ارتقای پکیج ابتدا شماره دقیق را پین کن.
@@ -136,7 +142,7 @@ OpenAiCompatibleProvider  →  xKiro (https://api.xkiro.com/v1)
 
 > **Historical snapshot:** بخش زیر ثبت وضعیت زمان ممیزی درج‌شده در آن است؛ مرجع وضعیت جاری نیست. برای واقعیت فعلی از بخش‌های بالاتر و کد همان revision استفاده کنید. متن تاریخی حفظ شده است.
 >
-> **منسوخ‌شده:** مقادیر `.NET 9`، `EF Core 9` و `۷۳ تست` در این snapshot با ارتقای **۱۶ دسامبر ۲۰۲۶** جایگزین شده‌اند؛ وضعیت جاری `.NET 10` / `EF Core 10` / `۲۳۶ کیس تست` است (بخش Current Technology Stack).
+> **منسوخ‌شده:** مقادیر `.NET 9`، `EF Core 9` و `۷۳ تست` در این snapshot با ارتقای **۱۶ دسامبر ۲۰۲۶** جایگزین شده‌اند؛ وضعیت جاری `.NET 10` / `EF Core 10` / `۲۷۷ کیس تست` است (بخش Current Technology Stack).
 
 ```text
 Audit date: 2026-10-08

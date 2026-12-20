@@ -1,6 +1,9 @@
 @inject NavigationManager Navigation
 
-<p>Redirecting to sign-in…</p>
+<div class="empty" role="status" aria-live="polite">
+    <span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>
+    در حال انتقال به صفحه ورود...
+</div>
 
 @code {
     protected override void OnInitialized()

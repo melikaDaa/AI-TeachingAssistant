@@ -29,7 +29,7 @@
         try
         {
             var result = await JS.InvokeAsync<AuthRequestResult>("madreseAuthRequest", "/api/account/register", new { _form.FullName, _form.Identifier, _form.Password, _form.ConfirmPassword });
-            if (result.Status is < 200 or >= 300) { _error = AuthPageErrors.Read(result.Body); return; }
+            if (result.Status is < 200 or >= 300) { _error = AuthPageErrors.Describe(result.Status, result.Body, result.Error); return; }
             Navigation.NavigateTo("/", forceLoad: true);
         }
         catch { _error = "ثبت‌نام انجام نشد. لطفاً دوباره تلاش کنید."; }
@@ -63,5 +63,5 @@
             }
         }
     }
-    private sealed record AuthRequestResult(int Status, string Body);
+    private sealed record AuthRequestResult(int Status, string? Body, string? Error);
 }

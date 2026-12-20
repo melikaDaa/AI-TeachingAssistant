@@ -2,11 +2,13 @@ using AI.TeachingAssistant.Application.Common;
 using AI.TeachingAssistant.Application.Interfaces;
 using AI.TeachingAssistant.Application.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace AI.TeachingAssistant.Api.Controllers;
 
 [ApiController]
 [Route("api/usage")]
+[EnableRateLimiting("general")]
 public sealed class UsageController(IUsageService usage, ICurrentTeacher current) : ControllerBase
 {
     [HttpGet]

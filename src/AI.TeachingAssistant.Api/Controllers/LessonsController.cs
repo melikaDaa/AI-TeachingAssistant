@@ -43,6 +43,7 @@ public class LessonsController : ControllerBase
     }
 
     [HttpPost]
+    [EnableRateLimiting("general")]
     public async Task<ActionResult<LessonSummaryDto>> Create([FromBody] CreateLessonRequest request, CancellationToken ct)
     {
         var created = await _lessons.CreateAsync(request, ct);
@@ -50,10 +51,12 @@ public class LessonsController : ControllerBase
     }
 
     [HttpGet]
+    [EnableRateLimiting("general")]
     public async Task<ActionResult<List<LessonSummaryDto>>> List(CancellationToken ct)
         => Ok(await _lessons.ListAsync(ct));
 
     [HttpGet("{id:int}")]
+    [EnableRateLimiting("general")]
     public async Task<ActionResult<TeachingPackageDto>> GetById(int id, CancellationToken ct)
     {
         var lesson = await _repository.GetForTeacherAsync(id, _lessons.CurrentTeacherId, includePackage: true, ct);
@@ -62,10 +65,12 @@ public class LessonsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
+    [EnableRateLimiting("general")]
     public async Task<ActionResult<LessonSummaryDto>> Update(int id, [FromBody] UpdateLessonRequest request, CancellationToken ct)
         => Ok(await _lessons.UpdateAsync(id, request, ct));
 
     [HttpDelete("{id:int}")]
+    [EnableRateLimiting("general")]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
         await _lessons.DeleteAsync(id, ct);
@@ -185,6 +190,7 @@ public class LessonsController : ControllerBase
 
     /// <summary>Saves teacher edits of one section payload (JSON as returned by GET lesson).</summary>
     [HttpPut("{id:int}/sections/{section}")]
+    [EnableRateLimiting("general")]
     public async Task<IActionResult> SaveSection(int id, string section, [FromBody] SectionEditRequest request, CancellationToken ct)
     {
         var sectionType = SectionCode(section);

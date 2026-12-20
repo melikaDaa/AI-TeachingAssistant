@@ -9,7 +9,13 @@
 
 @if (_error is not null)
 {
-    <div class="error-banner">@_error</div>
+    <div class="error-banner error-banner--action" role="alert">
+        <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_error</span>
+        @if (!_loaded)
+        {
+            <button type="button" class="btn ghost small" @onclick="LoadProfileAsync">تلاش دوباره</button>
+        }
+    </div>
 }
 @if (_saved)
 {
@@ -132,11 +138,11 @@
             </select>
         </div>
         <button type="button" class="btn" @onclick="SaveAsync" disabled="@_saving">
-            <Icon Name="IconName.Save" Size="16" /> ذخیره پروفایل
+            <Icon Name="IconName.Save" Size="16" /> @(_saving ? "در حال ذخیره…" : "ذخیره پروفایل")
         </button>
     </div>
 }
-else
+else if (_error is null)
 {
     <div class="empty"><span class="big"><Icon Name="IconName.Loader" Size="26" CssClass="spin" /></span>در حال بارگذاری...</div>
 }
@@ -159,7 +165,15 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        await LoadUsageAsync();
+        await Task.WhenAll(LoadUsageAsync(), LoadProfileAsync());
+    }
+
+    private async Task RetryUsageAsync() => await LoadUsageAsync();
+
+    private async Task LoadProfileAsync()
+    {
+        _error = null;
+        _loaded = false;
         try
         {
             var teacher = await Api.GetTeacherAsync();
@@ -170,20 +184,25 @@ else
                 _grade = teacher.Grade;
                 _subjects = teacher.Subjects;
                 _style = teacher.TeachingStyle;
+                _loaded = true;
+            }
+            else
+            {
+                _error = "اطلاعات پروفایل یافت نشد. لطفاً دوباره تلاش کنید.";
             }
         }
-        catch (MadreseAIApiException ex) { _error = ex.Message; }
-        finally { _loaded = true; }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+        {
+            _error = ApiFailureMessages.From(ex);
+        }
     }
-
-    private async Task RetryUsageAsync() => await LoadUsageAsync();
 
     private async Task LoadUsageAsync()
     {
         _usageLoading = true;
         _usageError = null;
         try { _usage = await Api.GetUsageAsync(); }
-        catch (MadreseAIApiException ex) { _usageError = ex.Message; }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex)) { _usageError = ApiFailureMessages.From(ex); }
         finally { _usageLoading = false; }
     }
 
@@ -225,7 +244,7 @@ else
             });
             _saved = true;
         }
-        catch (MadreseAIApiException ex) { _error = ex.Message; }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex)) { _error = ApiFailureMessages.From(ex); }
         finally { _saving = false; }
     }
 

@@ -4,7 +4,7 @@
 
 ## Overview
 
-پروژه ASP.NET Core 9 با Clean Architecture در پنج پروژه. مسیر اصلی اجرا و Docker میزبان Web است که UI و کنترلرهای REST را در یک فرایند میزبانی می‌کند (`Web/Program.cs`). پروژه Api نیز entry point مستقل با Swagger/CORS در Development دارد؛ وجود آن به‌تنهایی به معنی پشتیبانی رسمی از استقرار جداگانه نیست.
+پروژه ASP.NET Core 10 (.NET 10) با Clean Architecture در پنج پروژه. مسیر اصلی اجرا و Docker میزبان Web است که UI و کنترلرهای REST را در یک فرایند میزبانی می‌کند (`Web/Program.cs`). پروژه Api نیز entry point مستقل با Swagger/CORS در Development دارد؛ وجود آن به‌تنهایی به معنی پشتیبانی رسمی از استقرار جداگانه نیست.
 
 ## Technology Stack
 
@@ -22,10 +22,10 @@
 - **Shared:** `TeachingPackageView.razor` (تب‌ها/progress/کپی/ویرایش/regenerate + polling)، `PromptCard.razor`، ویوهای ۴ بخش (`LessonPlanView`, `EducationalContentView`, `ActivityView`, `QuizView`)
 - **State Management:** state محلی کامپوننت‌ها (فیلدهای private) — هیچ state manager سراسری وجود ندارد
 - **API calls:** `Services/MadreseAIApiClient.cs` — typed client روی `HttpClient` (BaseAddress = BaseUri همان هاست)؛ خطاها را به `MadreseAIApiException` با پیام فارسی سرور تبدیل می‌کند
-- **Polling:** `TeachingPackageView` با `System.Timers.Timer` (1500ms) وضعیت را از `GET /api/lessons/{id}` می‌خواند؛ شروع polling در `OnAfterRenderAsync` رندرِ حامل داده (نه لزوماً firstRender — رفع باگ 2026-09-27)
-- **Styling:** CSS سفارشی `wwwroot/app.css` (سیستم طراحی: `docs/design-system.md`)؛ فونت Vazirmatn از CDN jsDelivr
+- **Polling:** `TeachingPackageView` با `System.Timers.Timer` (1500ms) وضعیت را از `GET /api/lessons/{id}` می‌خواند؛ شروع polling در `OnAfterRenderAsync` رندرِ حامل داده (نه لزوماً firstRender — رفع باگ 2026-09-27). فراخوانی‌های poll بدون هم‌پوشانی‌اند؛ بعد از ۳ خطای متوالی پیام فارسی نشان داده می‌شود و timer هنگام dispose متوقف می‌شود
+- **Styling:** CSS سفارشی `wwwroot/app.css` (سیستم طراحی: `docs/design-system.md`)؛ فونت Vazirmatn به‌صورت self-hosted در `wwwroot/fonts/` (نسخه variable + مجوز OFL) — بدون CDN خارجی؛ لوگو `assets/madrese-assistant.webp`
 - **RTL:** `<html lang="fa" dir="rtl">` در `App.razor` + استفاده از propertyهای منطقی (`margin-inline`, `padding-inline-start`) در CSS
-- **JS interop:** فقط `window.copyToClipboard` (تعریف inline در `App.razor` با fallback برای non-secure context) و `confirm` پیش‌فرض مرورگر
+- **JS interop:** `window.copyToClipboard` (boolean برمی‌گرداند)، `window.madreseAuthRequest` (fetch با timeout ۳۰ ثانیه برای ورود/ثبت‌نام)، `window.madreseLogout` (fetch با timeout ۱۵ ثانیه)، `window.madreseAppReady` (فراخوانی از `Routes.razor` در اولین رندر تعاملی برای مخفی‌کردن نوار `#madrese-connecting`؛ چون `Blazor.start()` در .NET 10 Promise برنمی‌گرداند) و `confirm` پیش‌فرض مرورگر. `App.razor` همچنین UI فارسی `#blazor-error-ui` و reconnect modal، global `Blazor.start()` با fallback خطای startup (بعد از ۲۰ ثانیه) دارد. `Routes.razor` شامل `ErrorBoundary`، `NotAuthorized`/`Authorizing` و صفحه ۴۰۴ فارسی است.
 
 ## Backend Architecture
 
@@ -39,7 +39,7 @@
 - **Middleware:** `ErrorHandlingMiddleware` — ValidationException→400 فارسی، هر چیز دیگر→500 «خطای غیرمنتظره‌ای پیش آمد»
 - **Validation:** دو لایه — `LessonService.ValidateLesson` (درخواست‌ها) و `AiResponseValidator` (خروجی AI: تعداد سوالات، کلید درون گزینه‌ها، پیوستگی زمان‌بندی طرح درس با `LessonPlanModel.HasRealisticSchedule`، ...)
 - **DTOs:** همه در `Application/Dtos/Dtos.cs` (`CreateLessonRequest`, `UpdateLessonRequest`, `LessonSummaryDto`, `TeachingPackageDto`, `QuestionDto`, ...) — entity هرگز از API خارج نمی‌شود (`DtoMapper`)
-- **Rate limiting:** Web میزبان policyهای `ai` (20/min)، `general` (200/min) و `auth` (10/min) دارد؛ API standalone تنظیمات جداگانه‌ای دارد. دو pipeline را یکسان فرض نکنید.
+- **Rate limiting:** هر دو host از `Api/RateLimiting/RateLimitingSetup.cs` استفاده می‌کنند: policyهای action-level `general` (300/min)، `ai` (20/min) و `auth` (10/min) که با `[EnableRateLimiting]` روی actionها/controllerها اعمال می‌شوند؛ `GlobalLimiter` ثبت نمی‌شود چون ASP.NET Core آن را علاوه بر policy endpoint اجرا می‌کند. Partition key برای کاربر احراز‌شده `user:{teacherId}` و در غیر این صورت IP است؛ پاسخ 429 با `Retry-After: 60` و JSON فارسی است.
 
 ## Data Access
 
@@ -78,7 +78,7 @@
 | GET | `/health/live` | liveness فرایند |
 
 مسیرهای lesson/teacher/usage به هویت معلم احراز‌شده محدودند. `GET /api/images/{fileName}` عمومی است؛ هر دارنده URL معتبر تصویر می‌تواند آن را دریافت کند.
-فایل‌های تصویر در `App_Data/generated-images` زیر application base directory ذخیره می‌شوند، مگر آنکه `AI_IMAGE_STORAGE_ROOT` تعیین شود. تولید تصویر نیز پیش‌فرض خاموش است و به تنظیمات provider/کلید نیاز دارد. پروژه Web فایل `appsettings.json` ندارد و بخش `ImageGeneration` در `appsettings.json` پروژه Api به آن نمیرسد؛ برای فعالسازی محلی باید `AI_IMAGE_PROVIDER=xkiro` تنظیم شود (کلید از `XKIRO_API_KEY` یا `AI_API_KEY` خوانده میشود).
+فایل‌های تصویر در `App_Data/generated-images` زیر application base directory ذخیره می‌شوند، مگر آنکه `AI_IMAGE_STORAGE_ROOT` تعیین شود. پروژه Web در csproj همان `appsettings.json` و `appsettings.Development.json` پروژه Api را با Link در خروجی قرار می‌دهد؛ بنابراین بخش‌های `AI`، `Usage` و `ImageGeneration` در host یکپارچه Web هم بارگذاری می‌شوند. `ImageGeneration` فقط وقتی واقعاً فعال است که provider برابر `xkiro` باشد و کلید غیرخالی موجود باشد (کلید از `AI_IMAGE_API_KEY` یا در نبود آن کلید متن `AI_API_KEY`/`XKIRO_API_KEY` خوانده می‌شود)؛ هیچ کلیدی نباید در appsettings باشد.
 
 Swagger در entry point مستقل Api فقط در Development فعال است (`Api/Program.cs`); در Web host یکپارچه ثبت نشده. API مستقل در کد وجود دارد، اما این سند آن را مسیر deploy رسمی اعلام نمی‌کند.
 
@@ -170,7 +170,9 @@ PromptBuilder (MaxOutputTokens per section)
 - Repository ها (scoped)، سرویس‌های Application (scoped)
 - `GenerationJobQueue` (singleton) + `GenerationJobWorker` (HostedService)
 
-در `Web/Program.cs`: ثبت کنترلرهای Api با `AddApplicationPart`، `ApiBehaviorOptions` برای خطاهای model-state فارسی، و `MadreseAIApiClient` scoped. در `Api/Program.cs` (standalone): RateLimiter + CORS(5173) + Swagger(dev) + middleware خطا.
+در `Web/Program.cs`: ثبت کنترلرهای Api با `AddApplicationPart`، `ApiBehaviorOptions` برای خطاهای model-state فارسی، `MadreseAIApiClient` scoped با timeout ۳۰ ثانیه، Response Compression (Brotli/Gzip، فعال برای HTTPS)، cache header برای فایل‌های سرو‌شده با `UseStaticFiles` (`.css/.js/.svg` → `no-cache, must-revalidate`؛ فونت/تصویر → `public, max-age=604800`)؛ assetهای fingerprinted مانند `_framework/*` توسط `MapStaticAssets` کش می‌شوند؛ پاسخ‌های `/api/*` به‌صورت پیش‌فرض `Cache-Control: no-store` دارند؛ و RateLimiting مشترک. `ErrorHandlingMiddleware` بیرونی‌ترین middleware است. در `Api/Program.cs` (standalone): همان RateLimiter مشترک + CORS(5173) + Swagger(dev) + middleware خطا.
+
+Forwarded headers در host وب تنظیم می‌شود: Web در Production وجود حداقل یک مقدار در `ForwardedHeaders:KnownProxies` (IP literal) یا `ForwardedHeaders:KnownNetworks` (CIDR با prefix 1–32/1–128؛ `/0` رد می‌شود) را الزام می‌کند و default loopbackهای framework را پاک می‌کند (Api standalone هنوز ForwardedHeaders ندارد). دریافت هدر forwarded از proxy ناشناخته یا نبود `X-Forwarded-Proto: https` از proxy معتمد، هشدار throttled (حداکثر هر دقیقه یک بار) لاگ می‌کند. `ForwardLimit=1` فقط یک hop را حل می‌کند؛ اگر CDN/proxy دیگری (مثلاً Cloudflare) جلوتر از ingress باشد، IP مرئی کلاینت برای rate limiting همان hop بعدی است و پیش از افزایش `ForwardLimit` باید آدرس آن proxyها هم در allowlist باشند (جزئیات در `docs/deployment-readiness.md`).
 
 ## Data Flow (نمونه: تولید کامل)
 
@@ -225,14 +227,15 @@ UI: GET /api/lessons/{id} هر ۱.۵s → progress → رندر تب‌ها از
 
 | # | Problem | Location | Impact | Suggested future direction |
 | - | ------- | -------- | ------ | -------------------------- |
-| 1 | تنظیمات rate limiting و CORS در دو host جداگانه تعریف می‌شوند و ممکن است واگرا شوند | `src/AI.TeachingAssistant.Api/Program.cs` و `src/AI.TeachingAssistant.Web/Program.cs` | تفاوت رفتار بین hostها | تصمیم‌گیری درباره host رسمی و هم‌ترازسازی در تغییر مستقل |
+| 1 | Rate limiting مشترک شد، اما CORS و Swagger فقط در API standalone تعریف می‌شوند | `src/AI.TeachingAssistant.Api/Program.cs` و `src/AI.TeachingAssistant.Web/Program.cs` | تفاوت رفتار بین hostها | تصمیم‌گیری درباره host رسمی و هم‌ترازسازی CORS در صورت نیاز |
 | 2 | وضعیت durability صف به revision و migrationهای موجود وابسته است | `Infrastructure/Generation/` و migrations | نسخه tracked و working tree ممکن است تفاوت داشته باشند | تثبیت دامنه انتشار پیش از ادعای durability |
 | 3 | `DtoMapper.ToPackageDto` به `GenerationCoordinator.ParseSections` (لایه Services) وابسته است — coupling Mapping→Services | `Application/Mapping/DtoMapper.cs` | تست و استفاده مجدد سخت‌تر | انتقال ParseSections به Domain/util مشترک |
 | 4 | header صفحه درس برای چیپ‌های خلاصه، جدا از package یک `GET /api/lessons` کامل می‌زند (فیلدهای Subject/Grade روی DTO بسته نیستند) | `Web/Components/Pages/LessonDetail.razor` | یک call اضافه per load | افزودن فیلدهای درس به `TeachingPackageDto` |
 | 5 | پل داخلی Web→API به secret مشترک HMAC نیاز دارد | `Web/Program.cs`, `InternalAssertionHandler`, API middleware | بدون secret، درخواست‌های داده UI موفق نمی‌شوند | پیکربندی secret از User Secrets/env؛ مقدار آن ثبت نشود |
 | 6 | ویرایش فقط برای بخش‌های ۱–۴؛ پرامپت تصویر/ویدئو فقط کپی | `PackageSectionService.cs` | محدودیت UX | تعمیم ValidateAndStore به MediaPrompt models |
 | 7 | دو Program.cs (Api و Web) تنظیمات موازی دارند و هر دو startup migration اجرا می‌کنند — خطر واگرایی config | `Api/Program.cs`, `Web/Program.cs` | نگهداری دوگانه | استخراج host builder مشترک یا تثبیت یک host پشتیبانی‌شده |
-| 8 | پوشش تست HTTP pipeline باید جداگانه بررسی شود؛ تست سرویس به‌تنهایی پوشش کامل endpoint/middleware را ثابت نمی‌کند | `src/AI.TeachingAssistant.Tests/` | ریسک رگرسیون در contract | افزودن/مستندسازی تست HTTP در صورت نیاز |
+| 8 | پوشش تست HTTP pipeline اکنون شامل health، asset/compression/cache، forwarded headers معتمد/نامعتمد، 429 روی auth/general و no-store و helperهای خطای فارسی است؛ مسیرهای کامل auth/lesson از طریق مرورگر هنوز تست E2E خودکار ندارند | `src/AI.TeachingAssistant.Tests/WebPipelineTests.cs` | ریسک رگرسیون در جریان‌های UI/دیتا | افزودن تست‌های E2E مرورگر در صورت دسترسی به ابزار |
+| 9 | `ForwardLimit=1` فقط یک hop forwarded را حل می‌کند؛ اگر Cloudflare/CDN جلوتر از Render باشد، partition key ناشناس ممکن است IP لبه باشد و سهمیه‌ها بین کاربران مشترک شود | `src/AI.TeachingAssistant.Web/Program.cs` (ForwardedHeaders) و `RateLimitingSetup.cs` | 429 زودهنگام روی مسیرهای anonymous؛ نیاز به تأیید زنجیره واقعی ingress | تعیین زنجیره واقعی proxy و allowlist کردن hopها پیش از افزایش `ForwardLimit` |
 
 ## Future Architecture Direction
 

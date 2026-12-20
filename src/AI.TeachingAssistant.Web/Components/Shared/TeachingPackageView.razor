@@ -33,12 +33,29 @@ else
     </div>
 }
 
+@if (Package.Progress.Status == "ready" && !_regenerating && !string.IsNullOrWhiteSpace(Package.Progress.Error))
+{
+    <div class="error-banner" role="alert">
+        <Icon Name="IconName.Bell" Size="17" /> @Package.Progress.Error
+    </div>
+}
+
 @if (Package.Progress.Status is "generating" or "draft" && !_regenerating)
 {
     <div class="card progress-wrap">
-        <div class="progress-mark"><img src="assets/madrese-assistant.png" alt="" /></div>
+        <div class="progress-mark"><img src="assets/madrese-assistant.webp" alt="" /></div>
         <div class="progress-msg">@CurrentProgressMessage</div>
         <div class="progress-sub">این کار ممکن است کمی طول بکشد؛ همین صفحه به‌صورت خودکار به‌روزرسانی می‌شود.</div>
+        @if (_pollError is not null)
+        {
+            <div class="error-banner" role="status">
+                <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_pollError</span>
+                @if (_pollStopped)
+                {
+                    <button type="button" class="btn ghost small" @onclick="RetryPolling">تلاش دوباره</button>
+                }
+            </div>
+        }
         <div class="progress-steps">
             @{
                 var currentKey = CurrentSectionKey;
@@ -89,9 +106,19 @@ else
     @if (_regenerating)
     {
         <div class="card progress-wrap" style="padding:2.2rem 1rem">
-            <div class="progress-mark"><img src="assets/madrese-assistant.png" alt="" /></div>
+            <div class="progress-mark"><img src="assets/madrese-assistant.webp" alt="" /></div>
             <div class="progress-msg">در حال تولید @RegenerateSubjectTitle...</div>
             <div class="progress-sub">بخش‌های دیگر تغییر نمی‌کنند؛ نسخه‌ی فعلی تا آماده شدن نسخه‌ی جدید باقی می‌ماند.</div>
+            @if (_pollError is not null)
+            {
+                <div class="error-banner" role="status">
+                    <span class="error-banner__text"><Icon Name="IconName.Bell" Size="17" /> @_pollError</span>
+                    @if (_pollStopped)
+                    {
+                        <button type="button" class="btn ghost small" @onclick="RetryPolling">تلاش دوباره</button>
+                    }
+                </div>
+            }
         </div>
     }
     else if (!failed || hasActive)
@@ -132,7 +159,7 @@ else
                         break;
                     default:
                         <div class="empty">
-                            <span class="big"><img src="assets/madrese-assistant.png" alt="" style="width:64px;height:64px" /></span>
+                            <span class="big"><img src="assets/madrese-assistant.webp" alt="" style="width:64px;height:64px" /></span>
                             این بخش هنوز ساخته نشده است.
                             <div style="margin-top:.6rem">
                                 <button type="button" class="btn small" disabled="@_regenerating" @onclick="RegenerateCurrent">
@@ -187,9 +214,14 @@ else
     private enum SaveState { Clean, Saved }
     private enum CopyState { None, Copied }
 
+    private const int PollBaseIntervalMs = 1500;
+    private const int PollMaxIntervalMs = 6000;
+    private const int PollFailureThreshold = 3;
+    private const int PollStopAfterFailures = 8;
+
     [Parameter, EditorRequired] public TeachingPackageDto Package { get; set; } = null!;
 
-    [Parameter] public EventCallback OnCompleted { get; set; }
+    [Parameter] public EventCallback<TeachingPackageDto> OnCompleted { get; set; }
 
     private string _activeKey = "lesson-plan";
     private bool _editing;
@@ -201,6 +233,12 @@ else
     private bool _classroomMode;
     private System.Timers.Timer? _pollTimer;
     private int _pollSeq;
+    private int _pollInFlight;
+    private int _pollFailures;
+    private string? _pollError;
+    private volatile bool _pollStopped;
+    private readonly object _pollLock = new();
+    private bool _disposed;
 
     private void EnterClassroomMode() => _classroomMode = true;
     private void ExitClassroomMode() => _classroomMode = false;
@@ -296,44 +334,141 @@ else
 
     public void StartPolling()
     {
-        if (_pollTimer is not null) return;
-        _pollTimer = new System.Timers.Timer(1500) { AutoReset = true };
-        _pollTimer.Elapsed += async (_, _) =>
+        lock (_pollLock)
         {
-            var seq = Interlocked.Increment(ref _pollSeq);
-            try
+            if (_disposed || _pollStopped || _pollTimer is not null) return;
+            var timer = new System.Timers.Timer(PollBaseIntervalMs) { AutoReset = true };
+            timer.Elapsed += async (_, _) =>
             {
-                var fresh = await Api.GetLessonAsync(Package.LessonId);
-                if (fresh is not null && seq == Volatile.Read(ref _pollSeq))
+                try { await PollOnceAsync(); }
+                catch
                 {
-                    Package = fresh;
-                    await InvokeAsync(StateHasChanged);
-                    if (Package.Progress.Status is "ready" or "failed")
-                    {
-                        _regenerating = false;
-                        StopPolling();
-                        if (Package.Progress.Status == "ready")
-                        {
-                            await InvokeAsync(async () => await OnCompleted.InvokeAsync());
-                        }
-                    }
+                    // Never let a timer callback escape as an unobserved async-void exception.
                 }
-            }
-            catch
-            {
-            }
-        };
-        _pollTimer.Start();
+            };
+            _pollTimer = timer;
+            timer.Start();
+        }
+    }
+
+    // Used by the inline "تلاش دوباره" button after polling stopped on repeated failures.
+    private void RetryPolling()
+    {
+        _pollFailures = 0;
+        _pollError = null;
+        _pollStopped = false;
+        StartPolling();
+        StateHasChanged();
+    }
+
+    private void SetPollInterval(int milliseconds)
+    {
+        lock (_pollLock)
+        {
+            if (_pollTimer is null) return;
+            try { _pollTimer.Interval = milliseconds; }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     public void StopPolling()
     {
-        _pollTimer?.Stop();
-        _pollTimer?.Dispose();
-        _pollTimer = null;
+        System.Timers.Timer? timer;
+        lock (_pollLock)
+        {
+            timer = _pollTimer;
+            _pollTimer = null;
+        }
+        if (timer is null) return;
+        try { timer.Stop(); }
+        finally { timer.Dispose(); }
     }
 
-    public void Dispose() => StopPolling();
+    public void Dispose()
+    {
+        lock (_pollLock) { _disposed = true; }
+        StopPolling();
+    }
+
+    private async Task PollOnceAsync()
+    {
+        if (_disposed || Interlocked.CompareExchange(ref _pollInFlight, 1, 0) != 0)
+            return;
+
+        var seq = Interlocked.Increment(ref _pollSeq);
+        try
+        {
+            var fresh = await Api.GetLessonAsync(Package.LessonId);
+            if (fresh is null || seq != Volatile.Read(ref _pollSeq) || _disposed)
+                return;
+
+            var completed = fresh.Progress.Status is "ready" or "failed";
+            _pollFailures = 0;
+            SetPollInterval(PollBaseIntervalMs);
+            await InvokeAsync(() =>
+            {
+                if (_disposed) return;
+                Package = fresh;
+                _pollError = null;
+                if (completed)
+                {
+                    _regenerating = false;
+                    _pollStopped = false;
+                }
+                StateHasChanged();
+            });
+
+            if (!completed) return;
+
+            StopPolling();
+            // Hand the terminal snapshot to the parent so it does not pass back a stale
+            // "generating" package on its next render (which would re-poll and flicker).
+            await InvokeAsync(() => OnCompleted.InvokeAsync(fresh));
+        }
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
+        {
+            _pollFailures++;
+            if (_disposed) return;
+
+            if (_pollFailures >= PollStopAfterFailures)
+            {
+                _pollStopped = true;
+                StopPolling();
+                await ShowPollErrorAsync(
+                    $"{ApiFailureMessages.From(ex)} به‌روزرسانی خودکار متوقف شد. با «تلاش دوباره» وضعیت را بررسی کنید.");
+                return;
+            }
+
+            if (_pollFailures >= PollFailureThreshold)
+            {
+                // Back off instead of hammering a failing endpoint every 1.5s.
+                SetPollInterval(_pollFailures == PollFailureThreshold ? 3000 : PollMaxIntervalMs);
+                await ShowPollErrorAsync(
+                    $"{ApiFailureMessages.From(ex)} تلاش دوباره برای به‌روزرسانی وضعیت در حال انجام است.");
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _pollInFlight, 0);
+        }
+    }
+
+    private async Task ShowPollErrorAsync(string message)
+    {
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                if (_disposed) return;
+                _pollError = message;
+                StateHasChanged();
+            });
+        }
+        catch
+        {
+            // The renderer or circuit may already be gone; polling is best-effort.
+        }
+    }
 
     private async Task CopyActive()
     {
@@ -349,8 +484,23 @@ else
         };
 
         if (string.IsNullOrEmpty(text)) return;
-        await JS.InvokeVoidAsync("copyToClipboard", text);
-        _copyState = CopyState.Copied;
+        _error = null;
+        try
+        {
+            var copied = await JS.InvokeAsync<bool>("copyToClipboard", text);
+            if (copied)
+            {
+                _copyState = CopyState.Copied;
+            }
+            else
+            {
+                _error = "کپی متن امکان‌پذیر نبود. لطفاً متن را دستی انتخاب و کپی کنید.";
+            }
+        }
+        catch (JSException)
+        {
+            _error = "کپی متن امکان‌پذیر نبود. لطفاً دوباره تلاش کنید.";
+        }
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -384,19 +534,23 @@ else
             _editing = false;
             _saveState = SaveState.Saved;
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
-            _error = ex.Message;
+            _error = ApiFailureMessages.From(ex);
         }
     }
 
     private async Task RegenerateCurrent()
     {
+        if (_regenerating) return;
         _error = null;
         try
         {
             await Api.StartSectionGenerationAsync(Package.LessonId, ActiveKey);
             _regenerating = true;
+            _pollFailures = 0;
+            _pollError = null;
+            _pollStopped = false;
             RegeneratingSectionKey = ActiveKey;
             Package = Package with
             {
@@ -404,10 +558,10 @@ else
             };
             StartPolling();
         }
-        catch (MadreseAIApiException ex)
+        catch (Exception ex) when (ApiFailureMessages.IsExpected(ex))
         {
             _regenerating = false;
-            _error = ex.Message;
+            _error = ApiFailureMessages.From(ex);
         }
     }
 }

@@ -33,6 +33,11 @@ public sealed class ErrorHandlingMiddleware
         }
         catch (Exception ex)
         {
+            // A client aborted mid-request: there is no response left to write and this is not an
+            // application error, so avoid logging noise and a secondary write exception.
+            if (ex is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
+                return;
+
             var correlationId = context.TraceIdentifier;
             context.Response.Headers["X-Correlation-ID"] = correlationId;
             // Do not pass the Exception object to ILogger: its Message/InnerException can contain
@@ -61,9 +66,22 @@ public sealed class ErrorHandlingMiddleware
 
     private static async Task WriteError(HttpContext context, int statusCode, string message, string? correlationId = null)
     {
+        if (context.Response.HasStarted) return;
+
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";
         var payload = JsonSerializer.Serialize(new { error = message, correlationId });
-        await context.Response.WriteAsync(payload);
+        try
+        {
+            await context.Response.WriteAsync(payload, context.RequestAborted);
+        }
+        catch (OperationCanceledException)
+        {
+            // Client disconnected while the error envelope was being written.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Response stream already torn down with the aborted connection.
+        }
     }
 }

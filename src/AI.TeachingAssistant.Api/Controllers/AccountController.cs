@@ -78,6 +78,7 @@ public sealed class AccountController(PasswordAuthenticationService passwords) :
 
     [HttpGet("csrf")]
     [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("general")]
     public IActionResult Csrf(Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery)
     {
         var tokens = antiforgery.GetAndStoreTokens(HttpContext);
@@ -87,6 +88,7 @@ public sealed class AccountController(PasswordAuthenticationService passwords) :
 
     [HttpPost("logout")]
     [Microsoft.AspNetCore.Authorization.Authorize]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("general")]
     [IgnoreAntiforgeryToken]
     public async Task<IActionResult> Logout()
     {
