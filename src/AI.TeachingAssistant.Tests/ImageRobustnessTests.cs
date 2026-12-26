@@ -125,23 +125,17 @@ public sealed class ImageRobustnessTests
         coordinator.UsageRequestKey = key;
         Assert.True((await coordinator.GenerateSectionAsync(created.Id, ContentTypes.ImagePrompt)).Ok);
         var rows = await db.UsageEvents.Where(x => x.Operation == "image").ToListAsync();
-        Assert.NotEmpty(rows);
+        // The provider renders only 2 slots while 3 were admitted: the unused slot's
+        // reservation row must have been released, so only the 2 failed slot rows remain.
+        Assert.Equal(2, rows.Count);
         Assert.All(rows, row =>
         {
+            Assert.False(row.IsReservation);
+            Assert.False(row.Succeeded);
+            Assert.Equal(0, row.ImageCount);
+            Assert.Equal(0, row.Units);
             Assert.Equal("Unknown", row.ImageCostStatus);
             Assert.Null(row.ImageCostMicros);
-            if (row.IsReservation)
-            {
-                Assert.False(row.Succeeded);
-                Assert.Equal(0, row.ImageCount);
-                Assert.Equal(1, row.Units);
-            }
-            else
-            {
-                Assert.False(row.Succeeded);
-                Assert.Equal(0, row.ImageCount);
-                Assert.Equal(0, row.Units);
-            }
         });
     }
 

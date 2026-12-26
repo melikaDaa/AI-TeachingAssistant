@@ -88,6 +88,44 @@ public sealed class XKiroImageProviderTests
         Assert.Contains("پرامپت", ex.Message);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    public async Task Submit_client_error_is_non_transient_and_does_not_trigger_fallback(HttpStatusCode status)
+    {
+        var handler = new StubHandler((_, _) => new HttpResponseMessage(status));
+        var fallbackCalls = 0;
+        var fallback = new ScriptedImageProvider((_, _) =>
+        {
+            Interlocked.Increment(ref fallbackCalls);
+            return Task.FromResult(new GeneratedImage(new byte[] { 1 }, "image/png"));
+        });
+
+        var ex = await Assert.ThrowsAsync<AiProviderException>(() =>
+            new FallbackImageProvider(Provider(handler, Options()), fallback, new ImageGenerationOptions
+            {
+                Provider = "xkiro",
+                ApiKey = "test-key",
+            }).GenerateAsync(new ImageGenerationRequest("x")));
+
+        Assert.False(ex.IsTransient);
+        Assert.Equal(0, fallbackCalls);
+    }
+
+    [Fact]
+    public async Task Poll_client_error_is_non_transient()
+    {
+        var handler = new StubHandler((request, _) => request.Method == HttpMethod.Post
+            ? Json(HttpStatusCode.Accepted, """{"id":"job-3","status":"processing"}""")
+            : new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var ex = await Assert.ThrowsAsync<AiProviderException>(() =>
+            Provider(handler, Options()).GenerateAsync(new ImageGenerationRequest("x")));
+
+        Assert.False(ex.IsTransient);
+    }
+
     [Fact]
     public async Task Unauthorized_throws_auth_error()
     {

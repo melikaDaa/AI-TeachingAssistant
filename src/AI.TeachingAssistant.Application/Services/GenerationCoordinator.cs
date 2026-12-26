@@ -449,13 +449,23 @@ public class GenerationCoordinator
         for (var i = 0; i < limit; i++)
         {
             var prompt = prompts[i];
-            if (string.IsNullOrWhiteSpace(prompt.FinalPrompt)) continue;
-
             var reservationKey = UsageReservationKeys.Image(UsageRequestKey, i);
+            if (string.IsNullOrWhiteSpace(prompt.FinalPrompt))
+            {
+                await ReleaseUnusedImageReservationAsync(lessonId, reservationKey, ct);
+                continue;
+            }
+
+            var reservationAdmitted = false;
+            var reservationFinalized = false;
             try
             {
                 if (IsCurrentOwner is not null && !await IsCurrentOwner(ct)) throw new InvalidOperationException("Job lease was lost before image provider call.");
-                if (_usage is not null && !await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct)) continue;
+                if (_usage is not null)
+                {
+                    if (!await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct)) continue;
+                    reservationAdmitted = true;
+                }
                 var image = await _images.GenerateAsync(new ImageGenerationRequest(prompt.FinalPrompt), ct);
                 generated += Math.Max(1, image.Usage?.ImageCount ?? 1);
                 var imageUsage = image.Usage;
@@ -477,22 +487,28 @@ public class GenerationCoordinator
                 {
                     storageFailed++;
                     if (_usage is not null)
+                    {
                         await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, true,
                             metrics, ct, imageCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
                             providerCostMicros: imageUsage?.ProviderCostMicros,
                             costStatus: imageUsage?.CostStatus ?? "Unknown", imageOperation: true,
                             imageRequestedCount: 1, imageGeneratedCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
                             imageStoredCount: 0, imageStorageFailedCount: Math.Max(1, imageUsage?.ImageCount ?? 1));
+                        reservationFinalized = true;
+                    }
                     throw;
                 }
                 prompt.ImageGeneratedAt = DateTime.UtcNow;
                 if (_usage is not null)
+                {
                     await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, true,
                         metrics, ct, imageCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
                         providerCostMicros: imageUsage?.ProviderCostMicros,
                         costStatus: imageUsage?.CostStatus ?? "Unknown", imageOperation: true,
                         imageRequestedCount: 1, imageGeneratedCount: Math.Max(1, imageUsage?.ImageCount ?? 1),
                         imageStoredCount: 1, imageStorageFailedCount: 0);
+                    reservationFinalized = true;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -500,7 +516,10 @@ public class GenerationCoordinator
             }
             catch (Exception ex)
             {
-                if (_usage is not null && generated == 0 && await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct))
+                // Finalize only this slot's admission; a previous successful image must not
+                // suppress the failure record of a later slot.
+                if (_usage is not null && reservationAdmitted && !reservationFinalized &&
+                    await _usage.IsEnabledAsync(_currentTeacher.TeacherId, "image", reservationKey, ct))
                     await _usage.CompleteReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, false,
                         new AiCallMetrics(Attempts: 1, Provider: _images.Name, LessonId: lessonId, GenerationJobId: JobId), ct,
                         imageCount: 0, costStatus: "Unknown", imageOperation: true, imageRequestedCount: 1,
@@ -508,7 +527,39 @@ public class GenerationCoordinator
                 _logger.LogWarning(ex, "Image rendering failed for prompt {Index}", i + 1);
             }
         }
+
+        // Reserved slots that no prompt consumed (fewer prompts than the configured limit or a
+        // zero limit) must not hold the teacher's image quota until lease reconciliation.
+        // Also covers admission rows for slots beyond the provider's own limit (admission
+        // reserved more slots than the provider renders).
+        if (_usage is not null)
+        {
+            var i = limit;
+            while (await _usage.HasPendingReservationAsync(_currentTeacher.TeacherId, "image", UsageReservationKeys.Image(UsageRequestKey, i), ct))
+            {
+                await ReleaseUnusedImageReservationAsync(lessonId, UsageReservationKeys.Image(UsageRequestKey, i), ct);
+                i++;
+            }
+        }
+
         return new ImageOutcomeCounts(limit, generated, stored, storageFailed);
+    }
+
+    private async Task ReleaseUnusedImageReservationAsync(int lessonId, string reservationKey, CancellationToken ct)
+    {
+        if (_usage is null) return;
+        try
+        {
+            await _usage.ReleaseReservationAsync(_currentTeacher.TeacherId, "image", reservationKey, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to release unused image reservation for lesson {LessonId}", lessonId);
+        }
     }
 
     private static string UsageOperation(int sectionType) => sectionType switch

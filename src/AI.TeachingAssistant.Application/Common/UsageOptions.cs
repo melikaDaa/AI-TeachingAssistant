@@ -5,7 +5,7 @@ public sealed class UsageOptions
     public const string SectionName = "Usage";
     public bool Enabled { get; set; } = true;
     public int DailyTextUnits { get; set; } = 120;
-    public int DailyImageUnits { get; set; } = 24;
+    public int DailyImageUnits { get; set; } = 18;
     public int TextSectionUnits { get; set; } = 1;
     public int RegenerateUnits { get; set; } = 1;
     public int ImageUnits { get; set; } = 1;

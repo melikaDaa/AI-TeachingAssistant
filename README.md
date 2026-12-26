@@ -35,6 +35,8 @@ AI_PROVIDER=xkiro           # default: mock; `openai` is also accepted
 AI_API_KEY=<secret>         # or XKIRO_API_KEY
 # Optional: AI_BASE_URL, AI_MODEL (appsettings: qwen/qwen3.8-max:free), AI_FALLBACK_MODEL (appsettings: qwen/qwen3.5-plus:free)
 # Optional image rendering: AI_IMAGE_PROVIDER=xkiro (same text key reused if AI_IMAGE_API_KEY is unset), AI_IMAGE_MODEL (appsettings: sensenova/sensenova-u1.5-lite)
+# Optional keyless image fallback (used only on transient primary failures or a 90s primary timeout): AI_IMAGE_FALLBACK_PROVIDER=pollinations,
+# AI_IMAGE_FALLBACK_MODEL (appsettings: sana), AI_IMAGE_FALLBACK_BASE_URL, AI_IMAGE_FALLBACK_PRIMARY_TIMEOUT_SECONDS, AI_IMAGE_FALLBACK_TIMEOUT_SECONDS
 # To use xKiro rather than the default mock provider, set AI_PROVIDER=xkiro and provide AI_API_KEY (or XKIRO_API_KEY).
 ```
 
@@ -43,8 +45,12 @@ The configured Base URL, text model, and fallback are in
 configured and five network, timeout, or 5xx failures occur in a rolling ten-minute window; 429 does not count. In production, xKiro is mandatory and an invalid provider/key fails startup instead of selecting Mock. Image rendering uses
 a separate image-generation endpoint/model; its current configured provider is
 xKiro and model is `sensenova/sensenova-u1.5-lite`. The same text API key is reused
-unless `AI_IMAGE_API_KEY` is separately configured. Confirm model availability
+unless `AI_IMAGE_API_KEY` is separately configured. An optional keyless fallback
+(Pollinations, default model `sana`) runs at most once when the primary image provider
+fails transiently or exceeds its per-attempt timeout (default 90s); it never inherits
+the primary base URL, and its cost is recorded as `Unknown`. Confirm model availability
 and account access in the current xKiro catalog.
+Image HttpClients (xKiro and Pollinations) strip factory logging and disable redirects/proxies, and unused image reservation rows (blank prompt slots or slots beyond the rendered limit) are released immediately.
 
 ## Architecture
 

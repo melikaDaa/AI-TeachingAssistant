@@ -105,7 +105,7 @@ public class LessonsController : ControllerBase
         var reservedCompletion = operations.Sum(x => _usageOptions.TotalTokensFor(MapOperation(x.section), x.Operation == "regenerate")
             - _usageOptions.InputTokensFor(MapOperation(x.section), x.Operation == "regenerate"));
         var key = Guid.NewGuid().ToString("N");
-        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, usageOperations, key, ct, _imageOptions.IsEnabled ? 3 : 0,
+        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, usageOperations, key, ct, _imageOptions.IsEnabled ? Math.Max(1, _imageOptions.MaxImagesPerSection) : 0,
                 Math.Max(1, regenerateCount), id, regenerateCount > 0, reservedPrompt, reservedCompletion, reservedPrompt + reservedCompletion))
         {
             Response.Headers.RetryAfter = "60";
@@ -140,7 +140,7 @@ public class LessonsController : ControllerBase
         var reservedPrompt = _usageOptions.InputTokensFor(sectionKey, isRegeneration);
         var reservedCompletion = _usageOptions.TotalTokensFor(sectionKey, isRegeneration) - reservedPrompt;
         var key = Guid.NewGuid().ToString("N");
-        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, operations, key, ct, _imageOptions.IsEnabled ? 3 : 0,
+        if (!await _usage.AdmitAsync(_lessons.CurrentTeacherId, operations, key, ct, _imageOptions.IsEnabled ? Math.Max(1, _imageOptions.MaxImagesPerSection) : 0,
                 isRegeneration ? 1 : 0, id, isRegeneration, reservedPrompt, reservedCompletion, reservedPrompt + reservedCompletion))
         {
             Response.Headers.RetryAfter = "60";

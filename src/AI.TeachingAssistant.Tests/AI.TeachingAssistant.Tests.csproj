@@ -30,4 +30,10 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Copied beside the test binaries so the committed-config assertion works regardless of
+         where the test output directory lives (custom artifacts path, CI, published output). -->
+    <Content Include="..\AI.TeachingAssistant.Api\appsettings.json" Link="committed-appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

@@ -6,36 +6,6 @@ using Microsoft.Extensions.Logging;
 
 namespace AI.TeachingAssistant.Infrastructure.Ai;
 
-/// <summary>Configuration for real image rendering. Comes only from configuration/env vars.</summary>
-public sealed class ImageGenerationOptions
-{
-    public const string SectionName = "ImageGeneration";
-
-    /// <summary>"xkiro" enables real rendering; anything else (default) leaves it off.</summary>
-    public string Provider { get; set; } = string.Empty;
-
-    public string ApiKey { get; set; } = string.Empty;
-    public string BaseUrl { get; set; } = "https://api.xkiro.com/v1";
-
-    /// <summary>Free tier model by default; the paid quality model is opt-in.</summary>
-    public string Model { get; set; } = "sensenova/sensenova-u1.5-lite";
-
-    public string Size { get; set; } = "1024x1024";
-
-    /// <summary>Total budget for one image job (submit + poll + download). Default 5 minutes.</summary>
-    public int PollTimeoutSeconds { get; set; } = 300;
-
-    /// <summary>Cost guard: at most this many images are rendered per section.</summary>
-    public int MaxImagesPerSection { get; set; } = 2;
-
-    /// <summary>Folder for downloaded images; empty ⇒ default under the app's App_Data.</summary>
-    public string StorageRoot { get; set; } = string.Empty;
-
-    public bool IsEnabled =>
-        Provider.Equals("xkiro", StringComparison.OrdinalIgnoreCase) &&
-        !string.IsNullOrWhiteSpace(ApiKey);
-}
-
 /// <summary>
 /// xKiro image generation over the asynchronous job API (submit → poll → download). Mirrors the
 /// text provider's safety rules: the key never leaves the backend and is never logged, and only
@@ -56,7 +26,7 @@ public class XKiroImageProvider : IImageProvider
 
     public string Name => $"xKiro Image ({_options.Model})";
 
-    public bool IsEnabled => _options.IsEnabled;
+    public bool IsEnabled => _options.PrimaryEnabled;
 
     public int MaxImagesPerSection => Math.Max(0, _options.MaxImagesPerSection);
 
@@ -84,7 +54,7 @@ public class XKiroImageProvider : IImageProvider
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // An image deadline is a provider failure, not cancellation of the lesson worker.
-            throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true);
+            throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
         }
     }
 
@@ -103,22 +73,28 @@ public class XKiroImageProvider : IImageProvider
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new AiProviderException("پاسخ سرویس تولید تصویر بیش از حد طول کشید.", isTransient: true);
+            throw new AiProviderException("پاسخ سرویس تولید تصویر بیش از حد طول کشید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
         }
         catch (HttpRequestException)
         {
-            throw new AiProviderException("ارتباط با سرویس تولید تصویر برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            throw new AiProviderException("ارتباط با سرویس تولید تصویر برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Network);
         }
 
         using var responseScope = response;
-        if ((int)response.StatusCode is 401 or 403)
+        var submitStatus = (int)response.StatusCode;
+        if (submitStatus is 401 or 403)
             throw new AiProviderException("احراز هویت سرویس تولید تصویر ناموفق بود.");
-        if ((int)response.StatusCode == 429)
-            throw new AiProviderException("تعداد درخواست‌های تولید تصویر بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true);
+        if (submitStatus == 429)
+            throw new AiProviderException("تعداد درخواست‌های تولید تصویر بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.RateLimited);
+        if (submitStatus == 408)
+            throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
         if (!response.IsSuccessStatusCode)
         {
             await LogErrorBodyAsync(response, ct);
-            throw new AiProviderException("سرویس تولید تصویر در پاسخ‌دهی به مشکل خورد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            if (submitStatus >= 500)
+                throw new AiProviderException("سرویس تولید تصویر در پاسخ‌دهی به مشکل خورد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Server);
+            // 4xx rejections (invalid request/prompt) are not transient and must not trigger fallback.
+            throw new AiProviderException("درخواست تولید تصویر پذیرفته نشد؛ لطفاً پرامپت را بررسی و دوباره تلاش کنید.");
         }
 
         CreateJobResponse? payload;
@@ -149,29 +125,43 @@ public class XKiroImageProvider : IImageProvider
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true);
+                throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
             }
 
             JobResponse? job;
             try
             {
                 using var response = await GetWithRetryAsync(new Uri($"images/generations/{Uri.EscapeDataString(jobId)}", UriKind.Relative), authenticated: true, ct);
-                if ((int)response.StatusCode is 401 or 403)
+                var pollStatus = (int)response.StatusCode;
+                if (pollStatus is 401 or 403)
                     throw new AiProviderException("احراز هویت سرویس تولید تصویر ناموفق بود.");
+                if (pollStatus == 429)
+                    throw new AiProviderException("تعداد درخواست‌های تولید تصویر بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.RateLimited);
+                if (pollStatus == 408)
+                    throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
                 if (!response.IsSuccessStatusCode)
                 {
                     await LogErrorBodyAsync(response, ct);
-                    throw new AiProviderException("دریافت وضعیت تولید تصویر ناموفق بود. لطفاً دوباره تلاش کنید.", isTransient: true);
+                    if (pollStatus >= 500)
+                        throw new AiProviderException("دریافت وضعیت تولید تصویر ناموفق بود. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Server);
+                    throw new AiProviderException("دریافت وضعیت تولید تصویر ناموفق بود؛ لطفاً دوباره تلاش کنید.");
                 }
-                job = await response.Content.ReadFromJsonAsync<JobResponse>(cancellationToken: ct);
+                try
+                {
+                    job = await response.Content.ReadFromJsonAsync<JobResponse>(cancellationToken: ct);
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    throw new AiProviderException("پاسخ سرویس تولید تصویر با ساختار مورد انتظار سازگار نبود.");
+                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true);
+                throw new AiProviderException("تولید تصویر بیش از حد طول کشید. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
             }
             catch (HttpRequestException)
             {
-                throw new AiProviderException("ارتباط با سرویس تولید تصویر برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true);
+                throw new AiProviderException("ارتباط با سرویس تولید تصویر برقرار نشد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Network);
             }
 
             var status = job?.Status?.ToLowerInvariant();
@@ -218,18 +208,25 @@ public class XKiroImageProvider : IImageProvider
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new AiProviderException("دریافت تصویر تولیدشده بیش از حد طول کشید.", isTransient: true);
+            throw new AiProviderException("دریافت تصویر تولیدشده بیش از حد طول کشید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
         }
         catch (HttpRequestException)
         {
-            throw new AiProviderException("دریافت تصویر تولیدشده با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            throw new AiProviderException("دریافت تصویر تولیدشده با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Network);
         }
 
         using var responseScope = response;
         if (!response.IsSuccessStatusCode)
         {
+            var downloadStatus = (int)response.StatusCode;
             await LogErrorBodyAsync(response, ct);
-            throw new AiProviderException("دریافت تصویر تولیدشده با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.", isTransient: true);
+            if (downloadStatus == 408)
+                throw new AiProviderException("دریافت تصویر تولیدشده بیش از حد طول کشید.", isTransient: true, failureKind: AiProviderFailureKind.Timeout);
+            if (downloadStatus == 429)
+                throw new AiProviderException("تعداد درخواست‌های تولید تصویر بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.RateLimited);
+            if (downloadStatus >= 500)
+                throw new AiProviderException("دریافت تصویر تولیدشده با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.", isTransient: true, failureKind: AiProviderFailureKind.Server);
+            throw new AiProviderException("دریافت تصویر تولیدشده ناموفق بود.");
         }
 
         var data = await response.Content.ReadAsByteArrayAsync(ct);

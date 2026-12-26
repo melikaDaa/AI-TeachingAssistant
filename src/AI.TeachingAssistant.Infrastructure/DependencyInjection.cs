@@ -7,9 +7,11 @@ using AI.TeachingAssistant.Infrastructure.Repositories;
 using AI.TeachingAssistant.Infrastructure.Generation;
 using AI.TeachingAssistant.Infrastructure.Storage;
 using AI.TeachingAssistant.Infrastructure.Security;
+using System.Net.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Identity;
 using AI.TeachingAssistant.Domain.Entities;
 
@@ -26,7 +28,7 @@ public static class DependencyInjection
         var usageOptions = new UsageOptions();
         configuration.GetSection(UsageOptions.SectionName).Bind(usageOptions);
         if (usageOptions.DailyTextUnits <= 0) usageOptions.DailyTextUnits = 120;
-        if (usageOptions.DailyImageUnits <= 0) usageOptions.DailyImageUnits = 24;
+        if (usageOptions.DailyImageUnits <= 0) usageOptions.DailyImageUnits = 18;
         if (usageOptions.TextSectionUnits <= 0) usageOptions.TextSectionUnits = 1;
         if (usageOptions.RegenerateUnits <= 0) usageOptions.RegenerateUnits = 1;
         if (usageOptions.ImageUnits <= 0) usageOptions.ImageUnits = 1;
@@ -109,7 +111,9 @@ public static class DependencyInjection
 
         // ---------- Image generation (OFF by default; xKiro free model when enabled) ----------
         //   AI_IMAGE_PROVIDER / AI_IMAGE_MODEL / AI_IMAGE_BASE_URL / AI_IMAGE_API_KEY
+        //   AI_IMAGE_FALLBACK_PROVIDER / _BASE_URL / _MODEL / _PRIMARY_TIMEOUT_SECONDS / _TIMEOUT_SECONDS
         // The key falls back to the text AI key, so one xKiro key covers both modalities.
+        // The keyless fallback (Pollinations) is a separate opt-in and never inherits aiOptions.BaseUrl.
         var imageOptions = new ImageGenerationOptions();
         configuration.GetSection(ImageGenerationOptions.SectionName).Bind(imageOptions);
         imageOptions.Provider = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_IMAGE_PROVIDER"), imageOptions.Provider);
@@ -118,23 +122,11 @@ public static class DependencyInjection
         imageOptions.Model = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_IMAGE_MODEL"), imageOptions.Model);
         imageOptions.Size = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_IMAGE_SIZE"), imageOptions.Size);
         imageOptions.StorageRoot = FirstNonEmpty(Environment.GetEnvironmentVariable("AI_IMAGE_STORAGE_ROOT"), imageOptions.StorageRoot);
+        imageOptions.Fallback = ResolveImageFallbackOptions(imageOptions.Fallback, Environment.GetEnvironmentVariable);
 
         services.AddSingleton(imageOptions);
         services.AddSingleton<IImageStore>(new FileImageStore(imageOptions.StorageRoot));
-
-        if (imageOptions.IsEnabled)
-        {
-            services.AddHttpClient<IImageProvider, XKiroImageProvider>((sp, http) =>
-            {
-                var opts = sp.GetRequiredService<ImageGenerationOptions>();
-                http.BaseAddress = new Uri(opts.BaseUrl.TrimEnd('/') + "/");
-                http.Timeout = TimeSpan.FromSeconds(60);
-            });
-        }
-        else
-        {
-            services.AddSingleton<IImageProvider, DisabledImageProvider>();
-        }
+        services.AddImageGeneration();
 
         // ---------- Repositories ----------
         services.AddScoped<ITeacherRepository, TeacherRepository>();
@@ -161,8 +153,120 @@ public static class DependencyInjection
         return services;
     }
 
+    /// <summary>
+    /// Registers exactly one <see cref="IImageProvider"/> according to the resolved enablement:
+    /// primary + fallback (decorator), primary only, fallback only, or disabled. The caller
+    /// registers <see cref="ImageGenerationOptions"/> first.
+    /// </summary>
+    public static IServiceCollection AddImageGeneration(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        var mode = services.LastOrDefault(d => d.ServiceType == typeof(ImageGenerationOptions))?.ImplementationInstance
+            as ImageGenerationOptions;
+        if (mode is null)
+            throw new InvalidOperationException("ImageGenerationOptions must be registered before AddImageGeneration.");
+
+        switch (mode.ProviderMode)
+        {
+            case ImageProviderMode.PrimaryWithFallback:
+                services.AddHttpClient<XKiroImageProvider>((sp, http) =>
+                {
+                    var opts = sp.GetRequiredService<ImageGenerationOptions>();
+                    http.BaseAddress = new Uri(opts.BaseUrl.TrimEnd('/') + "/");
+                    // The provider bounds the whole job with PollTimeoutSeconds and the decorator
+                    // bounds the primary attempt with PrimaryTimeoutSeconds; a smaller fixed
+                    // HttpClient timeout here would silently shorten the configured budget.
+                    http.Timeout = Timeout.InfiniteTimeSpan;
+                }).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(CreateImageFallbackHandler);
+                services.AddHttpClient<PollinationsImageProvider>((sp, http) =>
+                {
+                    var opts = sp.GetRequiredService<ImageGenerationOptions>();
+                    http.BaseAddress = new Uri(opts.Fallback.BaseUrl.TrimEnd('/') + "/");
+                    http.Timeout = TimeSpan.FromSeconds(Math.Clamp(opts.Fallback.TimeoutSeconds, 1, 3600));
+                }).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(CreateImageFallbackHandler);
+                services.AddTransient<IImageProvider>(sp => new FallbackImageProvider(
+                    sp.GetRequiredService<XKiroImageProvider>(),
+                    sp.GetRequiredService<PollinationsImageProvider>(),
+                    sp.GetRequiredService<ImageGenerationOptions>(),
+                    sp.GetService<ILogger<FallbackImageProvider>>()));
+                break;
+            case ImageProviderMode.PrimaryOnly:
+                services.AddHttpClient<XKiroImageProvider>((sp, http) =>
+                {
+                    var opts = sp.GetRequiredService<ImageGenerationOptions>();
+                    http.BaseAddress = new Uri(opts.BaseUrl.TrimEnd('/') + "/");
+                    // Bounded by XKiroImageProvider's PollTimeoutSeconds linked token.
+                    http.Timeout = Timeout.InfiniteTimeSpan;
+                }).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(CreateImageFallbackHandler);
+                services.AddTransient<IImageProvider>(sp => sp.GetRequiredService<XKiroImageProvider>());
+                break;
+            case ImageProviderMode.FallbackOnly:
+                services.AddHttpClient<PollinationsImageProvider>((sp, http) =>
+                {
+                    var opts = sp.GetRequiredService<ImageGenerationOptions>();
+                    http.BaseAddress = new Uri(opts.Fallback.BaseUrl.TrimEnd('/') + "/");
+                    http.Timeout = TimeSpan.FromSeconds(Math.Clamp(opts.Fallback.TimeoutSeconds, 1, 3600));
+                }).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(CreateImageFallbackHandler);
+                services.AddTransient<IImageProvider>(sp => sp.GetRequiredService<PollinationsImageProvider>());
+                break;
+            default:
+                services.AddSingleton<IImageProvider, DisabledImageProvider>();
+                break;
+        }
+
+        return services;
+    }
+
+    /// <summary>Fallback image fetches never follow redirects or use ambient proxies.</summary>
+    private static SocketsHttpHandler CreateImageFallbackHandler() => new()
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false,
+    };
+
     private static string FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+
+    /// <summary>
+    /// Resolves the keyless fallback image-provider options with environment overrides winning
+    /// over configuration. Kept pure (injectable environment reader) so tests never mutate
+    /// process-wide environment variables.
+    /// </summary>
+    public static ImageGenerationFallbackOptions ResolveImageFallbackOptions(
+        ImageGenerationFallbackOptions configured, Func<string, string?> getEnvironment)
+    {
+        ArgumentNullException.ThrowIfNull(configured);
+        ArgumentNullException.ThrowIfNull(getEnvironment);
+        var baseUrl = FirstNonEmpty(
+            getEnvironment("AI_IMAGE_FALLBACK_BASE_URL"),
+            configured.BaseUrl,
+            ImageGenerationFallbackOptions.DefaultBaseUrl).Trim();
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri) ||
+            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException(
+                "ImageGeneration:Fallback:BaseUrl (AI_IMAGE_FALLBACK_BASE_URL) must be an absolute http or https URL.");
+        }
+
+        return new ImageGenerationFallbackOptions
+        {
+            Provider = FirstNonEmpty(getEnvironment("AI_IMAGE_FALLBACK_PROVIDER"), configured.Provider).Trim(),
+            BaseUrl = baseUrl,
+            Model = FirstNonEmpty(getEnvironment("AI_IMAGE_FALLBACK_MODEL"), configured.Model, ImageGenerationFallbackOptions.DefaultModel).Trim(),
+            PrimaryTimeoutSeconds = SecondsWithinRange(getEnvironment("AI_IMAGE_FALLBACK_PRIMARY_TIMEOUT_SECONDS"), configured.PrimaryTimeoutSeconds, ImageGenerationFallbackOptions.DefaultPrimaryTimeoutSeconds),
+            TimeoutSeconds = SecondsWithinRange(getEnvironment("AI_IMAGE_FALLBACK_TIMEOUT_SECONDS"), configured.TimeoutSeconds, ImageGenerationFallbackOptions.DefaultTimeoutSeconds),
+        };
+    }
+
+    private static int SecondsWithinRange(string? raw, int configured, int fallback)
+    {
+        int value;
+        if (int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            value = parsed;
+        else
+            value = configured > 0 ? configured : fallback;
+        return Math.Clamp(value, 1, 3600);
+    }
 
     public static ApiKeyResolution ResolveApiKey(string? genericEnvironment, string? xKiroEnvironment, string? configured)
     {

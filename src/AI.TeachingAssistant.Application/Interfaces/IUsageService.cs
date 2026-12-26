@@ -15,6 +15,8 @@ public interface IUsageService
         int imageReservations = 1, int regenerateCount = 1, int? lessonId = null, bool isRegeneration = false,
         int reservedPromptTokens = 0, int reservedCompletionTokens = 0, int reservedTotalTokens = 0);
     Task ReleaseReservationsAsync(string requestKey, CancellationToken ct = default);
+    /// <summary>Releases a single still-pending reservation row (no-op when absent or already finalized).</summary>
+    Task ReleaseReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default);
     /// <summary>
     /// Confirms or fails a reserved operation. The reserved policy units are charged as reserved;
     /// token/cost details come from the provider's own report and are persisted for BOTH outcomes —
@@ -29,6 +31,8 @@ public interface IUsageService
     Task ReconcileOrphanedReservationsAsync(IReadOnlySet<string> activeRequestKeys, CancellationToken ct = default);
     Task<bool> HasReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default);
     Task<bool> IsEnabledAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default);
+    /// <summary>Returns true when a still-pending reservation row exists for the given request key (independent of the usage options flag).</summary>
+    Task<bool> HasPendingReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default);
     Task PruneOldRequestMarkersAsync(CancellationToken ct = default);
 }
 

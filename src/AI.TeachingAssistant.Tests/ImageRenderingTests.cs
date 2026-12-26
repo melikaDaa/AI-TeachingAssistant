@@ -217,6 +217,89 @@ public sealed class ImageRenderingTests : IDisposable
         Assert.Equal("provider-cost-reported", row.OutcomeDetail);
     }
 
+    [Fact]
+    public async Task Unused_image_reservation_slot_is_released_when_fewer_slots_are_rendered()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ICurrentTeacher, TestCurrentTeacher>();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+        services.AddSingleton<IAIProvider, MockAIProvider>();
+        services.AddSingleton<IImageProvider>(new FakeImageProvider { ImagesPerSection = 3 });
+        services.AddSingleton<IImageStore>(new InMemoryImageStore());
+        services.AddScoped<SectionGenerationService>();
+        services.AddScoped<LessonService>();
+        services.AddScoped<PackageSectionService>();
+        services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddSingleton<ILessonRepository, LessonRepository>();
+        services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
+        services.AddSingleton<ITeacherRepository, TeacherRepository>();
+        using var provider = services.BuildServiceProvider();
+
+        var lessonId = await CreateLessonAsync();
+        var lesson = await provider.GetRequiredService<ILessonRepository>().GetByIdAsync(lessonId, includePackage: true);
+        var teacherId = lesson!.TeacherId;
+        var key = "image-unused-slot";
+        var usage = provider.GetRequiredService<IUsageService>();
+        Assert.True(await usage.AdmitAsync(teacherId, ["image-prompt", "image"], key, imageReservations: 3));
+        var coordinator = provider.GetRequiredService<GenerationCoordinator>();
+        coordinator.UsageRequestKey = key;
+
+        Assert.True((await coordinator.GenerateSectionAsync(lessonId, ContentTypes.ImagePrompt)).Ok);
+
+        var rows = await provider.GetRequiredService<AppDbContext>().UsageEvents
+            .Where(x => x.Operation == "image").ToListAsync();
+        Assert.DoesNotContain(rows, r => r.IsReservation);
+        Assert.Equal(2, rows.Count(r => r.Succeeded));
+        Assert.Equal(2, (await usage.GetAsync(teacherId)).ImageUsed);
+    }
+
+    [Fact]
+    public async Task Second_image_slot_failure_is_finalized_after_first_success()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ICurrentTeacher, TestCurrentTeacher>();
+        services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+        services.AddSingleton<IAIProvider, MockAIProvider>();
+        var call = 0;
+        services.AddSingleton<IImageProvider>(new ScriptedImageProvider((_, _) => Interlocked.Increment(ref call) == 1
+            ? Task.FromResult(new GeneratedImage(new byte[] { 1, 2, 3 }, "image/png", "xkiro", "model", new ImageProviderUsage(ImageCount: 1)))
+            : Task.FromException<GeneratedImage>(new AiProviderException("boom", isTransient: true)),
+            maxImages: 2, name: "scripted-image"));
+        services.AddSingleton<IImageStore>(new InMemoryImageStore());
+        services.AddScoped<SectionGenerationService>();
+        services.AddScoped<LessonService>();
+        services.AddScoped<PackageSectionService>();
+        services.AddScoped<GenerationCoordinator>();
+        services.AddScoped<IUsageService, AI.TeachingAssistant.Application.Services.UsageService>();
+        services.AddSingleton(new UsageOptions { DailyTextUnits = 10, DailyImageUnits = 10 });
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddSingleton<ILessonRepository, LessonRepository>();
+        services.AddSingleton<ITeachingPackageRepository, TeachingPackageRepository>();
+        services.AddSingleton<ITeacherRepository, TeacherRepository>();
+        using var provider = services.BuildServiceProvider();
+
+        var lessonId = await CreateLessonAsync();
+        var lesson = await provider.GetRequiredService<ILessonRepository>().GetByIdAsync(lessonId, includePackage: true);
+        var teacherId = lesson!.TeacherId;
+        var key = "image-second-slot-failure";
+        var usage = provider.GetRequiredService<IUsageService>();
+        Assert.True(await usage.AdmitAsync(teacherId, ["image-prompt", "image"], key, imageReservations: 2));
+        var coordinator = provider.GetRequiredService<GenerationCoordinator>();
+        coordinator.UsageRequestKey = key;
+
+        Assert.True((await coordinator.GenerateSectionAsync(lessonId, ContentTypes.ImagePrompt)).Ok);
+
+        var rows = await provider.GetRequiredService<AppDbContext>().UsageEvents
+            .Where(x => x.Operation == "image" && !x.IsReservation)
+            .OrderBy(x => x.RequestKey).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(rows, r => r.Succeeded && r.ImageCount == 1);
+        Assert.Contains(rows, r => !r.Succeeded && r.ImageCount == 0 && r.Units == 0);
+    }
+
     public void Dispose()
     {
         _provider.Dispose();

@@ -336,6 +336,15 @@ public sealed class UsageService : IUsageService
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task ReleaseReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default)
+    {
+        var rows = await db.UsageEvents.Where(x => x.TeacherId == teacherId && x.Operation == operation
+            && x.RequestKey == requestKey && x.IsReservation).ToListAsync(ct);
+        if (rows.Count == 0) return;
+        db.UsageEvents.RemoveRange(rows);
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task ReconcileOrphanedReservationsAsync(IReadOnlySet<string> activeRequestKeys, CancellationToken ct = default)
     {
         if (db.Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) != true)
@@ -489,6 +498,10 @@ public sealed class UsageService : IUsageService
 
     public Task<bool> HasReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default) =>
         IsEnabledAsync(teacherId, operation, requestKey, ct);
+
+    public async Task<bool> HasPendingReservationAsync(int teacherId, string operation, string requestKey, CancellationToken ct = default) =>
+        await db.UsageEvents.AnyAsync(x => x.TeacherId == teacherId && x.Operation == operation
+            && x.RequestKey == requestKey && x.IsReservation, ct);
 
 
     private async Task InImmediateTransactionAsync(Func<Task> action, CancellationToken ct) =>

@@ -1,6 +1,53 @@
 using AI.TeachingAssistant.Application.Common;
+using Microsoft.Extensions.Logging;
 
 namespace AI.TeachingAssistant.Tests;
+
+/// <summary>Image provider whose outcome is scripted per call; records calls and seen tokens.</summary>
+internal sealed class ScriptedImageProvider : IImageProvider
+{
+    private readonly Func<ImageGenerationRequest, CancellationToken, Task<GeneratedImage>> _handler;
+    private int _calls;
+    private CancellationToken _lastToken;
+
+    public ScriptedImageProvider(
+        Func<ImageGenerationRequest, CancellationToken, Task<GeneratedImage>> handler,
+        bool enabled = true,
+        int maxImages = 2,
+        string name = "scripted-image")
+    {
+        _handler = handler;
+        IsEnabled = enabled;
+        MaxImagesPerSection = maxImages;
+        Name = name;
+    }
+
+    public string Name { get; }
+    public bool IsEnabled { get; }
+    public int MaxImagesPerSection { get; }
+    public int Calls => Volatile.Read(ref _calls);
+    public CancellationToken LastToken => _lastToken;
+
+    public Task<GeneratedImage> GenerateAsync(ImageGenerationRequest request, CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _calls);
+        _lastToken = cancellationToken;
+        return _handler(request, cancellationToken);
+    }
+}
+
+/// <summary>Captures formatted log lines for assertions.</summary>
+internal sealed class ListLogger<T> : ILogger<T>
+{
+    public List<string> Messages { get; } = new();
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        => Messages.Add(formatter(state, exception));
+}
 
 /// <summary>Enabled in-memory image provider for pipeline tests (no network, no cost).</summary>
 internal sealed class FakeImageProvider : IImageProvider
