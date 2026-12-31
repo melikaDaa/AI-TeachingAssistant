@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.Identity;
 using AI.TeachingAssistant.Domain.Entities;
 
@@ -134,6 +135,92 @@ public static class DependencyInjection
         services.AddScoped<ITeachingPackageRepository, TeachingPackageRepository>();
         services.AddScoped<PasswordAuthenticationService>();
         services.AddScoped<IPasswordHasher<Teacher>, PasswordHasher<Teacher>>();
+        // ---------- Phone OTP login (request/verify code) ----------
+        // Development can opt into the in-memory fake sender (DevelopmentAuth:UseFakeOtpSender);
+        // outside Development exactly one real provider is registered, chosen by Auth:OtpProvider
+        // ("melipayamak" by default, "smsir" and "kavenegar" as retained alternatives).
+        services.Configure<KavenegarOptions>(configuration.GetSection(KavenegarOptions.SectionName));
+        var melipayamakOptions = new MelipayamakOptions();
+        configuration.GetSection(MelipayamakOptions.SectionName).Bind(melipayamakOptions);
+        melipayamakOptions.Username = FirstNonEmpty(Environment.GetEnvironmentVariable("MELIPAYAMAK_USERNAME"), melipayamakOptions.Username);
+        melipayamakOptions.Password = FirstNonEmpty(Environment.GetEnvironmentVariable("MELIPAYAMAK_PASSWORD"), melipayamakOptions.Password);
+        var melipayamakBodyIdEnv = Environment.GetEnvironmentVariable("MELIPAYAMAK_BODY_ID");
+        if (!string.IsNullOrWhiteSpace(melipayamakBodyIdEnv))
+        {
+            if (!long.TryParse(melipayamakBodyIdEnv, out var parsedMelipayamakBodyId) || parsedMelipayamakBodyId <= 0)
+                throw new InvalidOperationException("MELIPAYAMAK_BODY_ID must be a positive number (the approved pattern code).");
+            melipayamakOptions.BodyId = parsedMelipayamakBodyId;
+        }
+        services.Configure<MelipayamakOptions>(options =>
+        {
+            options.BaseUrl = melipayamakOptions.BaseUrl;
+            options.Username = melipayamakOptions.Username;
+            options.Password = melipayamakOptions.Password;
+            options.BodyId = melipayamakOptions.BodyId;
+        });
+        var smsIrOptions = new SmsIrOptions();
+        configuration.GetSection(SmsIrOptions.SectionName).Bind(smsIrOptions);
+        smsIrOptions.ApiKey = FirstNonEmpty(Environment.GetEnvironmentVariable("SMSIR_API_KEY"), smsIrOptions.ApiKey);
+        var smsIrTemplateId = FirstNonEmpty(Environment.GetEnvironmentVariable("SMSIR_TEMPLATE_ID"), smsIrOptions.TemplateId > 0 ? smsIrOptions.TemplateId.ToString() : string.Empty);
+        smsIrOptions.TokenParameterName = FirstNonEmpty(Environment.GetEnvironmentVariable("SMSIR_TOKEN_PARAM"), smsIrOptions.TokenParameterName);
+        if (long.TryParse(smsIrTemplateId, out var parsedTemplateId) && parsedTemplateId > 0) smsIrOptions.TemplateId = parsedTemplateId;
+        services.Configure<SmsIrOptions>(options =>
+        {
+            options.BaseUrl = smsIrOptions.BaseUrl;
+            options.ApiKey = smsIrOptions.ApiKey;
+            options.TemplateId = smsIrOptions.TemplateId;
+            options.TokenParameterName = smsIrOptions.TokenParameterName;
+        });
+        services.AddScoped<PhoneOtpService>();
+        if (isDevelopment && configuration.GetValue<bool>("DevelopmentAuth:UseFakeOtpSender"))
+        {
+            services.AddSingleton<DevelopmentFakeOtpSender>();
+            services.AddSingleton<IPhoneOtpSender>(sp => sp.GetRequiredService<DevelopmentFakeOtpSender>());
+            services.AddSingleton<IDevelopmentOtpCodeReader>(sp => sp.GetRequiredService<DevelopmentFakeOtpSender>());
+        }
+        else
+        {
+            var otpProvider = FirstNonEmpty(configuration["Auth:OtpProvider"], "melipayamak");
+            if (!otpProvider.Equals("melipayamak", StringComparison.OrdinalIgnoreCase) &&
+                !otpProvider.Equals("smsir", StringComparison.OrdinalIgnoreCase) &&
+                !otpProvider.Equals("kavenegar", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Auth:OtpProvider '{otpProvider}' is not supported; use 'melipayamak', 'smsir' or 'kavenegar'.");
+            if (otpProvider.Equals("kavenegar", StringComparison.OrdinalIgnoreCase))
+            {
+                services.AddHttpClient<IPhoneOtpSender, KavenegarOtpSender>((sp, http) =>
+                {
+                    var options = sp.GetRequiredService<IOptions<KavenegarOptions>>().Value;
+                    http.BaseAddress = new Uri(options.BaseUrl);
+                    // The browser aborts at 30 s; bound the server call below that so both
+                    // sides agree on when the attempt is over.
+                    http.Timeout = TimeSpan.FromSeconds(25);
+                });
+            }
+            else if (otpProvider.Equals("smsir", StringComparison.OrdinalIgnoreCase))
+            {
+                services.AddHttpClient<IPhoneOtpSender, SmsIrOtpSender>((sp, http) =>
+                {
+                    var options = sp.GetRequiredService<IOptions<SmsIrOptions>>().Value;
+                    http.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
+                    http.Timeout = TimeSpan.FromSeconds(25);
+                });
+            }
+            else
+            {
+                // Fail fast at startup when the selected provider's configuration is unusable.
+                if (melipayamakOptions.BodyId < 0)
+                    throw new InvalidOperationException("Melipayamak:BodyId must be a positive number (the approved pattern code).");
+                if (!Uri.TryCreate(melipayamakOptions.BaseUrl, UriKind.Absolute, out var melipayamakBaseUri) ||
+                    !string.Equals(melipayamakBaseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Melipayamak:BaseUrl must be an absolute https URL.");
+                services.AddHttpClient<IPhoneOtpSender, MelipayamakOtpSender>((sp, http) =>
+                {
+                    var options = sp.GetRequiredService<IOptions<MelipayamakOptions>>().Value;
+                    http.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
+                    http.Timeout = TimeSpan.FromSeconds(25);
+                });
+            }
+        }
         services.AddScoped<CurrentTeacherContext>();
         services.AddScoped<ICurrentTeacherContext>(sp => sp.GetRequiredService<CurrentTeacherContext>());
         services.AddScoped<ICurrentTeacher>(sp => sp.GetRequiredService<CurrentTeacherContext>());

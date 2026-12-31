@@ -1,0 +1,178 @@
+@page "/account/phone-login"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@inject Microsoft.JSInterop.IJSRuntime JS
+@inject NavigationManager Navigation
+@inject AuthenticationStateProvider Authentication
+@implements IDisposable
+
+<PageTitle>ورود با شماره تلفن | مدرس‌یار</PageTitle>
+<AuthShell>
+    <div class="auth-heading">
+        <span class="auth-step">@(_step == 1 ? "مرحله ۱ از ۲ — شماره تلفن" : "مرحله ۲ از ۲ — کد تأیید")</span>
+        <h1>@(_step == 1 ? "ورود با شماره تلفن" : "کد پیامک شده را وارد کنید")</h1>
+        <p>@(_step == 1
+            ? "شماره موبایل خود را وارد کنید؛ کد تأیید برایتان پیامک می‌شود. نیازی به ایمیل یا گذرواژه نیست."
+            : $"کد ۶ رقمی به شماره {DisplayPhone} ارسال شد.")</p>
+    </div>
+    @if (_info is not null) { <div class="auth-alert auth-alert-info" role="status"><span class="auth-alert-symbol" aria-hidden="true">i</span><span>@_info</span></div> }
+    @if (_error is not null) { <div class="auth-alert auth-alert-error" role="alert"><span class="auth-alert-symbol" aria-hidden="true">!</span><span>@_error</span></div> }
+
+    @if (_step == 1)
+    {
+        <form class="auth-form" @onsubmit="RequestCodeAsync" @onsubmit:preventDefault aria-busy="@_busy">
+            <div class="auth-field">
+                <label for="phone">شماره موبایل</label>
+                <input id="phone" class="auth-input" dir="ltr" inputmode="tel" autocomplete="tel" placeholder="09123456789"
+                       @bind="_phone" @bind:event="oninput" />
+                <small class="auth-hint">شماره را با ۰۹ شروع و بدون خط تیره وارد کنید.</small>
+            </div>
+            <button class="auth-primary" type="submit" disabled="@_busy">
+                <span>@(_busy ? "در حال ارسال کد…" : "ارسال کد تأیید")</span>
+                @if (_busy) { <span class="auth-spinner" aria-hidden="true"></span> } else { <span aria-hidden="true">←</span> }
+            </button>
+        </form>
+    }
+    else
+    {
+        <form class="auth-form" @onsubmit="VerifyCodeAsync" @onsubmit:preventDefault aria-busy="@_busy">
+            <div class="auth-field">
+                <div class="auth-label-row">
+                    <label for="code">کد تأیید</label>
+                    <a href="/account/phone-login" @onclick="ChangePhone" @onclick:preventDefault>تغییر شماره</a>
+                </div>
+                <input id="code" class="auth-input" dir="ltr" inputmode="numeric" autocomplete="one-time-code"
+                       maxlength="6" placeholder="______"
+                       @bind="_code" @bind:event="oninput" />
+                <small class="auth-hint">کد تا ۵ دقیقه معتبر است و هر کد فقط یک‌بار کار می‌کند.</small>
+            </div>
+            <button class="auth-primary" type="submit" disabled="@(_busy || _resending)">
+                <span>@(_busy && !_resending ? "در حال بررسی کد…" : "ورود به مدرس‌یار")</span>
+                @if (_busy && !_resending) { <span class="auth-spinner" aria-hidden="true"></span> } else { <span aria-hidden="true">←</span> }
+            </button>
+        </form>
+        <small class="auth-hint" role="timer">@CountdownText</small>
+        <button class="auth-secondary" type="button" disabled="@(_busy || _resendIn > 0)" @onclick="() => RequestCodeAsync(true)">
+            @(_resending ? "در حال ارسال…" : "ارسال دوباره کد")
+        </button>
+    }
+
+    @if (_step == 1)
+    {
+        <div class="auth-divider"><span>یا</span></div>
+        <p class="auth-switch">ورود با ایمیل و گذرواژه؟ <a href="/account/login">ورود به حساب</a></p>
+    }
+</AuthShell>
+
+@code {
+    private int _step = 1;
+    private string _phone = "", _code = "", _displayPhone = "";
+    private bool _busy, _resending;
+    private string? _error, _info;
+    private int _resendIn;
+    private bool _disposed;
+    private System.Timers.Timer? _resendTimer;
+    private string? _returnUrl;
+    private string DisplayPhone => _displayPhone;
+    private string CountdownText => _resendIn > 0
+        ? $"ارسال دوباره کد {_resendIn.ToPersianDigits()} ثانیه دیگر فعال می‌شود"
+        : "اکنون می‌توانید کد جدید درخواست کنید.";
+    private static string OnlyDigits(string value) => new(value.Where(char.IsDigit).Take(6).ToArray());
+    private static bool SafeReturn(string? value) => !string.IsNullOrWhiteSpace(value) && value.StartsWith('/') && !value.StartsWith("//") && !value.StartsWith("/\\");
+
+    protected override async Task OnInitializedAsync()
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(new Uri(Navigation.Uri).Query);
+        _returnUrl = query["returnUrl"];
+        if ((await Authentication.GetAuthenticationStateAsync()).User.Identity?.IsAuthenticated == true)
+            Navigation.NavigateTo(SafeReturn(_returnUrl) ? _returnUrl! : "/", forceLoad: true);
+    }
+
+    private Task RequestCodeAsync() => RequestCodeAsync(false);
+
+    private async Task RequestCodeAsync(bool isResend)
+    {
+        _busy = true; _resending = isResend; _error = null; _info = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_phone)) { _error = "شماره موبایل را وارد کنید."; return; }
+            var result = await JS.InvokeAsync<AuthRequestResult>("madreseAuthRequest", "/api/account/phone/request-code", new { Phone = _phone });
+            if (result.Status is < 200 or >= 300) { _error = AuthPageErrors.Describe(result.Status, result.Body, result.Error); return; }
+            _displayPhone = _phone;
+            _code = "";
+            _step = 2;
+            var devCode = ReadDevCode(result.Body);
+            // Normal flow confirms delivery in the step-2 heading; the banner is only for the local dev code.
+            _info = devCode is null ? null : $"کد توسعه: {devCode} (فقط در حالت محلی نمایش داده می‌شود)";
+            StartResendCountdown();
+        }
+        catch { _error = "ارسال کد انجام نشد. لطفاً دوباره تلاش کنید."; }
+        finally { _busy = false; _resending = false; }
+    }
+
+    private async Task VerifyCodeAsync()
+    {
+        _busy = true; _error = null;
+        try
+        {
+            _code = OnlyDigits(_code);
+            if (_code.Length != 6) { _error = "کد ۶ رقمی را کامل وارد کنید."; return; }
+            var result = await JS.InvokeAsync<AuthRequestResult>("madreseAuthRequest", "/api/account/phone/verify-code",
+                new { Phone = _displayPhone, Code = _code, RememberMe = true });
+            if (result.Status is < 200 or >= 300) { _error = AuthPageErrors.Describe(result.Status, result.Body, result.Error); return; }
+            _resendTimer?.Stop();
+            Navigation.NavigateTo(SafeReturn(_returnUrl) ? _returnUrl! : "/", forceLoad: true);
+        }
+        catch { _error = "ورود انجام نشد. لطفاً دوباره تلاش کنید."; }
+        finally { _busy = false; }
+    }
+
+    private void ChangePhone()
+    {
+        _step = 1; _code = ""; _error = null; _info = null;
+        _resendTimer?.Stop();
+        _resendIn = 0;
+    }
+
+    private void StartResendCountdown()
+    {
+        _resendIn = 60;
+        if (_resendTimer is null)
+        {
+            _resendTimer = new System.Timers.Timer(1000);
+            _resendTimer.Elapsed += OnResendTick;
+        }
+        _resendTimer.Stop();
+        _resendTimer.Start();
+    }
+
+    private async void OnResendTick(object? sender, System.Timers.ElapsedEventArgs e)
+    {
+        if (_disposed) return;
+        _resendIn--;
+        if (_resendIn <= 0) _resendTimer?.Stop();
+        try { await InvokeAsync(StateHasChanged); }
+        catch (ObjectDisposedException) { /* the circuit went away mid-tick */ }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_resendTimer is null) return;
+        _resendTimer.Elapsed -= OnResendTick;
+        _resendTimer.Dispose();
+    }
+
+    private static string? ReadDevCode(string? body)
+    {
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(body ?? "{}");
+            return json.RootElement.TryGetProperty("devCode", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
+                ? value.GetString()
+                : null;
+        }
+        catch { return null; }
+    }
+
+    private sealed record AuthRequestResult(int Status, string? Body, string? Error);
+}

@@ -8,6 +8,8 @@
 <AuthShell>
     <div class="auth-heading"><span class="auth-step">حساب کاربری</span><h1>دوباره به مدرس‌یار برگردید</h1><p>برای ادامه مسیر تدریس هوشمند وارد حساب خود شوید.</p></div>
     @if (_error is not null) { <div class="auth-alert auth-alert-error" role="alert"><span class="auth-alert-symbol" aria-hidden="true">!</span><span>@_error</span></div> }
+    <a class="auth-primary" href="/account/phone-login" style="text-decoration:none"><span>ورود با شماره تلفن و کد پیامکی</span><span aria-hidden="true">←</span></a>
+    <div class="auth-divider"><span>یا</span></div>
     <EditForm Model="_form" FormName="account-login" OnValidSubmit="SubmitAsync" class="auth-form" aria-busy="@_busy">
         <DataAnnotationsValidator />
         <div class="auth-field"><label for="identifier">نشانی ایمیل</label><InputText id="identifier" class="auth-input" dir="ltr" autocomplete="email" placeholder="name@example.com" @bind-Value="_form.Identifier" /><ValidationMessage For="() => _form.Identifier" /></div>

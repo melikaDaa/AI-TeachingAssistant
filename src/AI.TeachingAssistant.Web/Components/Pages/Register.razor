@@ -8,6 +8,8 @@
 <AuthShell>
     <div class="auth-heading"><span class="auth-step">شروع رایگان</span><h1>به مدرس‌یار خوش آمدید</h1><p>حساب خود را بسازید و طراحی هوشمند درس را شروع کنید.</p></div>
     @if (_error is not null) { <div class="auth-alert auth-alert-error" role="alert"><span class="auth-alert-symbol" aria-hidden="true">!</span><span>@_error</span></div> }
+    <a class="auth-primary" href="/account/phone-login" style="text-decoration:none"><span>ساخت حساب با شماره تلفن — بدون ایمیل و گذرواژه</span><span aria-hidden="true">←</span></a>
+    <div class="auth-divider"><span>یا</span></div>
     <EditForm Model="_form" FormName="account-register" OnValidSubmit="SubmitAsync" class="auth-form" aria-busy="@_busy">
         <DataAnnotationsValidator />
         <div class="auth-field"><label for="fullname">نام و نام خانوادگی</label><InputText id="fullname" class="auth-input" autocomplete="name" placeholder="نامی که با آن صدایتان کنیم" @bind-Value="_form.FullName" /><ValidationMessage For="() => _form.FullName" /></div>

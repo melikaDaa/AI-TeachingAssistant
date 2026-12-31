@@ -72,6 +72,7 @@
 | PUT | `/api/lessons/{id}/sections/{section}` | ذخیره ویرایش JSON بخش‌های ۱–۴ → `TeachingPackageDto` |
 | GET/PUT | `/api/teacher` | پروفایل معلم احراز‌شده |
 | POST | `/api/account/register`, `/api/account/login` | ثبت‌نام/ورود؛ CSRF و rate limit |
+| POST | `/api/account/phone/request-code`, `/api/account/phone/verify-code` | درخواست/تأیید کد OTP تلفن (ثبت‌نام/ورود با شماره)؛ CSRF و rate limit `auth` |
 | GET/POST | `/api/account/csrf`, `/api/account/logout` | دریافت token ضد CSRF / خروج |
 | GET | `/api/usage` | خلاصه مصرف معلم احراز‌شده |
 | GET | `/api/images/{fileName}` | خواندن تصویر ذخیره‌شده؛ anonymous |
