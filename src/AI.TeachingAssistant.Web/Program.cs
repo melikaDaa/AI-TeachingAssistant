@@ -301,6 +301,9 @@ if (string.IsNullOrWhiteSpace(builder.Configuration["InternalAssertion:Secret"])
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    // Print the effective DB file BEFORE migrating so a mis-pointed connection string is
+    // visible in the very first startup lines even if migration then fails.
+    DatabaseTargetLogger.LogEffectiveDatabase(app.Logger, db, app.Environment.IsDevelopment());
     await DatabaseInitializer.InitializeAsync(db);
 }
 

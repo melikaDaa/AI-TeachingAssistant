@@ -24,7 +24,7 @@ public static class DependencyInjection
     public static IServiceCollection AddTeachingAssistantInfrastructure(this IServiceCollection services, IConfiguration configuration, bool isDevelopment = false)
     {
         // ---------- Database (SQLite for MVP; Postgres later via the same DbContext) ----------
-        var connectionString = configuration.GetConnectionString("Default") ?? "Data Source=madreseai.db";
+        var connectionString = ResolveConnectionString(configuration);
         services.AddDbContext<AppDbContext>(options => options.UseSqlite(connectionString));
         var usageOptions = new UsageOptions();
         configuration.GetSection(UsageOptions.SectionName).Bind(usageOptions);
@@ -313,6 +313,41 @@ public static class DependencyInjection
 
     private static string FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+
+    /// <summary>
+    /// Resolves the SQLite connection string. Precedence: the hosting panel's
+    /// <c>ConnectionStrings:Default</c> (env <c>ConnectionStrings__Default</c> or appsettings)
+    /// → <c>SQLITE_PATH</c> → <c>DATABASE_URL</c> (plain-path form only) → the development
+    /// default, which <c>Web/Program.cs</c> anchors to the content root. Whitespace counts as
+    /// unset so a blank panel variable can never silently create an unnamed on-disk database.
+    /// Deliberately does NOT read a Dockerfile-baked <c>ConnectionStrings__Default</c>: image
+    /// ENV and panel env collide case-insensitively and the winner is unpredictable, which
+    /// previously pointed production at an ephemeral file the panel never showed.
+    /// Kept pure (injectable environment reader) so tests never mutate process-wide variables.
+    /// </summary>
+    public static string ResolveConnectionString(
+        IConfiguration configuration,
+        Func<string, string?>? getEnvironment = null)
+    {
+        getEnvironment ??= Environment.GetEnvironmentVariable;
+
+        var configured = configuration.GetConnectionString("Default");
+        if (!string.IsNullOrWhiteSpace(configured))
+            return configured.Trim();
+
+        var sqlitePath = getEnvironment("SQLITE_PATH");
+        if (!string.IsNullOrWhiteSpace(sqlitePath))
+            return $"Data Source={sqlitePath.Trim()}";
+
+        // DATABASE_URL is accepted only in plain-path form; URL forms (postgres://…)
+        // belong to other datastores and must never reach the SQLite provider.
+        var databaseUrl = getEnvironment("DATABASE_URL");
+        if (!string.IsNullOrWhiteSpace(databaseUrl) &&
+            !databaseUrl.Contains("://", StringComparison.Ordinal))
+            return $"Data Source={databaseUrl.Trim()}";
+
+        return "Data Source=madreseai.db";
+    }
 
     /// <summary>
     /// Resolves the keyless fallback image-provider options with environment overrides winning

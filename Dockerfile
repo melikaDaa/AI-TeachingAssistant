@@ -21,7 +21,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
 # Persistent-data root. On Liara mount a Disk at /app/data.
-#   SQLite : /app/data/madreseai.db              (ConnectionStrings__Default)
+#   SQLite : /app/data/madreseai.db              (SQLITE_PATH — Docker-only default)
 #   Media  : /app/data/generated-images          (AI_IMAGE_STORAGE_ROOT)
 RUN mkdir -p /app/data/generated-images && chown -R app:app /app/data
 
@@ -32,7 +32,11 @@ ENV ASPNETCORE_URLS=http://+:80
 ENV ASPNETCORE_ENVIRONMENT=Production
 
 # Persist SQLite + generated images on the mounted disk (override anytime in dashboard).
-ENV ConnectionStrings__Default="Data Source=/app/data/madreseai.db"
+# SQLITE_PATH, NOT ConnectionStrings__Default: baking the panel's variable name into the
+# image collides case-insensitively with the dashboard value and can silently win, sending
+# writes to this ephemeral path while the panel shows a different database file.
+# A dashboard-set ConnectionStrings__Default always takes precedence over this default.
+ENV SQLITE_PATH=/app/data/madreseai.db
 ENV AI_IMAGE_STORAGE_ROOT=/app/data/generated-images
 
 # REQUIRED secret that must be provided in the hosting dashboard (never baked into the image):

@@ -93,6 +93,20 @@ public sealed class ReliabilityHelperTests
     }
 
     [Fact]
+    public void Auth_errors_surface_specific_gateway_messages_before_the_generic_text()
+    {
+        // A 503 carrying a real server message (e.g. the missing-config hint) must reach the user.
+        Assert.Equal("کلید Auth:OtpHashSecret را تنظیم کنید.",
+            AuthPageErrors.Describe(503, "{\"error\":\"کلید Auth:OtpHashSecret را تنظیم کنید.\"}", null));
+        Assert.Equal("تنظیمات ملی پیامک کامل نیست.",
+            AuthPageErrors.Describe(502, "{\"error\":\"تنظیمات ملی پیامک کامل نیست.\"}", null));
+        // Empty or unparseable bodies still get the friendly generic text, not a raw placeholder.
+        Assert.Equal(AuthPageErrors.UnavailableMessage, AuthPageErrors.Describe(503, "not-json", null));
+        Assert.Equal(AuthPageErrors.UnavailableMessage, AuthPageErrors.Describe(502, null, null));
+        Assert.Equal(AuthPageErrors.UnavailableMessage, AuthPageErrors.Describe(504, "", null));
+    }
+
+    [Fact]
     public void Api_failure_messages_map_expected_client_failures()
     {
         Assert.True(ApiFailureMessages.IsExpected(new MadreseAIApiException("x")));

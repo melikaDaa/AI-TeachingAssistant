@@ -10,6 +10,7 @@ public static class AuthPageErrors
     public const string NetworkMessage = "ارتباط با سرور برقرار نشد. لطفاً اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.";
     public const string RateLimitMessage = "درخواست‌های زیادی ارسال شده است. لطفاً کمی صبر کنید و دوباره تلاش کنید.";
     public const string UnavailableMessage = "سرور موقتاً در دسترس نیست. لطفاً چند لحظه صبر کنید و دوباره تلاش کنید.";
+    public const string GenericFailureMessage = "درخواست انجام نشد. اطلاعات واردشده را بررسی کنید.";
 
     /// <summary>
     /// Maps a browser-side auth request result (status + optional JS error tag) to a friendly Persian message.
@@ -22,7 +23,12 @@ public static class AuthPageErrors
         if (status == 429)
             return RateLimitMessage;
         if (status is 502 or 503 or 504)
-            return UnavailableMessage;
+        {
+            // Surface the server's specific Persian message (e.g. a missing-config hint) when
+            // present; only fall back to the generic text when the body carries no error.
+            var text = Read(body);
+            return text == GenericFailureMessage ? UnavailableMessage : text;
+        }
         return Read(body);
     }
 
@@ -31,9 +37,9 @@ public static class AuthPageErrors
         try
         {
             var result = JsonSerializer.Deserialize<ErrorResponse>(body ?? "", JsonOptions);
-            return result?.Error ?? "درخواست انجام نشد. اطلاعات واردشده را بررسی کنید.";
+            return result?.Error ?? GenericFailureMessage;
         }
-        catch { return "درخواست انجام نشد. اطلاعات واردشده را بررسی کنید."; }
+        catch { return GenericFailureMessage; }
     }
 
     public static async Task<string> ReadAsync(HttpResponseMessage response)

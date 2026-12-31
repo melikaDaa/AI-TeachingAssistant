@@ -41,10 +41,13 @@ builder.Services.AddTeachingAssistantInfrastructure(builder.Configuration, build
 
 var app = builder.Build();
 
-// Apply migrations + seed demo data at startup (dev MVP convenience).
+// Apply migrations at startup (dev MVP convenience).
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    // Print the effective DB file BEFORE migrating so a mis-pointed connection string is
+    // visible in the very first startup lines even if migration then fails.
+    DatabaseTargetLogger.LogEffectiveDatabase(app.Logger, db, app.Environment.IsDevelopment());
     await DatabaseInitializer.InitializeAsync(db);
 }
 
